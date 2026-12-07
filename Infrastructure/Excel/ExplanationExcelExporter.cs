@@ -301,7 +301,48 @@ public sealed class ExplanationExcelExporter : IExplanationExcelExporter
             }
         }
 
+        WriteSecuritiesSheetTotals(ws, ops, ref row);
+
         ws.Columns().AdjustToContents();
+    }
+
+    /// <summary>
+    /// Итоги листа 1530_ЦБ (как в пояснении): доход, расходы на приобретение, комиссии, финрезультат.
+    /// </summary>
+    private static void WriteSecuritiesSheetTotals(IXLWorksheet ws, List<TaxOperation> ops, ref int row)
+    {
+        var income = Math.Round(ops.Sum(o => o.IncomeAmountRub), 2, MidpointRounding.AwayFromZero);
+        var expense = Math.Round(ops.Sum(o => o.ExpenseAmountRub), 2, MidpointRounding.AwayFromZero);
+        var commission = Math.Round(ops.Sum(o => o.CommissionAmountRub), 2, MidpointRounding.AwayFromZero);
+        var financial = Math.Round(income - expense - commission, 2, MidpointRounding.AwayFromZero);
+
+        var codes = ops.Select(o => o.IncomeCode).Distinct().OrderBy(x => x).ToList();
+        var codeLabel = codes.Count == 0 ? "1530" : string.Join("/", codes);
+
+        row += 2;
+        ws.Cell(row, 1).Value = $"Сводка по листу ЦБ ({codeLabel})";
+        ws.Cell(row, 1).Style.Font.Bold = true;
+        row++;
+
+        WriteBoldLabelMoney(ws, ref row, $"Сумма дохода по ЦБ ({codeLabel}), руб.", income);
+        WriteBoldLabelMoney(ws, ref row, "Расходы на приобретение, руб.(код 201)", -expense);
+        WriteBoldLabelMoney(ws, ref row, "Комиссии, руб.", -commission);
+
+        var resultLabel = financial < 0
+            ? "Итого УБЫТОК, руб."
+            : financial > 0
+                ? "Итого ПРИБЫЛЬ, руб."
+                : "Итого фин. результат, руб.";
+        WriteBoldLabelMoney(ws, ref row, resultLabel, financial);
+    }
+
+    private static void WriteBoldLabelMoney(IXLWorksheet ws, ref int row, string label, decimal value)
+    {
+        ws.Cell(row, 1).Value = label;
+        ws.Cell(row, 1).Style.Font.Bold = true;
+        ws.Cell(row, 2).Value = value;
+        FormatMoney(ws.Cell(row, 2).AsRange());
+        row++;
     }
 
     private static void StyleHeader(IXLRange range)

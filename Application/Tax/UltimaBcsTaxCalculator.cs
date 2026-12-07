@@ -157,6 +157,7 @@ public sealed class UltimaBcsTaxCalculator
         }
 
         AddDividendTaxWithholdingOperations(transfers, ops, issues);
+        AddMonthlyMaintenanceFeeOperations(transfers, ops, issues);
     }
 
     private static void AddDividendTaxWithholdingOperations(
@@ -195,6 +196,40 @@ public sealed class UltimaBcsTaxCalculator
             op.TaxWithheldDate = date.Value;
             op.TaxRatePercent = ExtractTaxRatePercent(details);
             ops.Add(op);
+        }
+    }
+
+    private static void AddMonthlyMaintenanceFeeOperations(
+        List<CashTransfer> transfers,
+        List<TaxOperation> ops,
+        List<string> issues)
+    {
+        for (var i = 0; i < transfers.Count; i++)
+        {
+            var t = transfers[i];
+            if (!string.Equals(t.Type, "Debit", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var details = t.Details ?? "";
+            if (!details.Contains("Fee Monthly maintenance of securities portfolio", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var date = DateParsing.ParseRu(t.Date);
+            if (date is null || t.Amount is null || string.IsNullOrWhiteSpace(t.Currency))
+            {
+                issues.Add($"Пропущена комиссия обслуживания: {t.Date} {details}");
+                continue;
+            }
+
+            ops.Add(CreateOp(
+                id: $"maint-{i}-{date.Value:yyyyMMdd}",
+                kind: IncomeKind.BrokerFee,
+                code: "1530",
+                date: date.Value,
+                currency: t.Currency!,
+                description: details,
+                incomeFx: 0,
+                commissionFx: t.Amount.Value));
         }
     }
 
@@ -248,6 +283,7 @@ public sealed class UltimaBcsTaxCalculator
             string? expenseCurrency = null;
             var matched = false;
             var expenseTradeIds = new List<string>();
+            var commissionLegs = new List<CommissionFxLeg>();
 
             if (qty > 0 && !string.IsNullOrWhiteSpace(sell.Isin))
             {
@@ -260,7 +296,10 @@ public sealed class UltimaBcsTaxCalculator
                     if (take <= 0) break;
 
                     expenseFx += lot.UnitCost * take;
-                    commissionFromLots += lot.CommissionPerUnit * take;
+                    var lotCommission = lot.CommissionPerUnit * take;
+                    commissionFromLots += lotCommission;
+                    if (lotCommission > 0)
+                        commissionLegs.Add(new CommissionFxLeg { AmountFx = lotCommission, Date = lot.Date });
                     lot.RemainingQty -= take;
                     matchedQty += take;
                     expenseDate ??= lot.Date;
@@ -284,6 +323,9 @@ public sealed class UltimaBcsTaxCalculator
             }
 
             var sellCommission = sell.Commission ?? 0m;
+            if (sellCommission > 0)
+                commissionLegs.Add(new CommissionFxLeg { AmountFx = sellCommission, Date = paymentDate.Value });
+
             var needsManual = !matched || matchedQty < qty;
             if (manualMap.ContainsKey(id))
                 needsManual = false;
@@ -302,6 +344,8 @@ public sealed class UltimaBcsTaxCalculator
                 venue: sell.Venue,
                 quantity: sell.Quantity,
                 commissionFx: sellCommission + commissionFromLots);
+
+            op.CommissionLegs = commissionLegs;
 
             if (matched && expenseFx > 0)
             {
@@ -383,6 +427,9 @@ public sealed class UltimaBcsTaxCalculator
             yield return (op.Currency, op.IncomeDate);
             if (op.ExpenseDate is not null)
                 yield return (op.Currency, op.ExpenseDate.Value);
+
+            foreach (var leg in op.CommissionLegs)
+                yield return (op.Currency, leg.Date);
         }
 
         foreach (var m in manualMap.Values)
@@ -421,8 +468,7 @@ public sealed class UltimaBcsTaxCalculator
                     op.IncomeAmountRub = Round2(op.IncomeAmountFx * incomeRate.Value);
                     if (op.TaxWithheldFx is not null)
                         op.TaxWithheldRub = Round2(op.TaxWithheldFx.Value * incomeRate.Value);
-                    if (op.CommissionFx is not null)
-                        op.CommissionAmountRub = Round2(op.CommissionFx.Value * incomeRate.Value);
+                    ApplyCommissionRub(op, fx, incomeRate.Value, issues);
                 }
             }
 
@@ -454,6 +500,40 @@ public sealed class UltimaBcsTaxCalculator
             if (op.Status != OperationStatus.Warning)
                 op.Status = OperationStatus.Ok;
         }
+    }
+
+    private static void ApplyCommissionRub(
+        TaxOperation op,
+        IFxRateService fx,
+        decimal incomeRate,
+        List<string> issues)
+    {
+        if (op.CommissionLegs.Count > 0)
+        {
+            decimal sum = 0;
+            foreach (var leg in op.CommissionLegs)
+            {
+                if (leg.AmountFx <= 0) continue;
+                var rate = fx.GetRate(op.Currency, leg.Date) ?? (leg.Date == op.IncomeDate ? incomeRate : null);
+                if (rate is null)
+                {
+                    op.Status = OperationStatus.Warning;
+                    op.StatusMessage = AppendMessage(
+                        op.StatusMessage,
+                        $"Нет курса для комиссии на {DateParsing.FormatRu(leg.Date)}");
+                    issues.Add(op.StatusMessage!);
+                    continue;
+                }
+
+                sum += Round2(leg.AmountFx * rate.Value);
+            }
+
+            op.CommissionAmountRub = Round2(sum);
+            return;
+        }
+
+        if (op.CommissionFx is not null)
+            op.CommissionAmountRub = Round2(op.CommissionFx.Value * incomeRate);
     }
 
     private static void AttachPurchaseFxHints(List<TaxOperation> ops, IFxRateService fx)
@@ -539,7 +619,8 @@ public sealed class UltimaBcsTaxCalculator
             IncomeKind.DerivativeClose,
             IncomeKind.Dividend,
             IncomeKind.Coupon,
-            IncomeKind.SecuritySale
+            IncomeKind.SecuritySale,
+            IncomeKind.BrokerFee
         };
 
         var codes = ops
@@ -585,27 +666,8 @@ public sealed class UltimaBcsTaxCalculator
 
     private static List<DeclarationGroupSummary> BuildDeclarationGroups(List<TaxCodeSummary> codes, int taxYear)
     {
-        // 2024: ЦБ и ПФИ в группе 03; с 2025 — в группе 02
-        List<(string Code, string Title, string[] IncomeCodes)> groups;
-        if (taxYear <= 2024)
-        {
-            groups =
-            [
-                ("01", "Дивиденды", ["1010"]),
-                ("03", "Операции с ЦБ и ПФИ", ["1530", "1531", "1533"]),
-            ];
-        }
-        else
-        {
-            groups =
-            [
-                ("01", "Дивиденды", ["1010"]),
-                ("02", "Операции с ЦБ и ПФИ", ["1530", "1531", "1533"]),
-            ];
-        }
-
         var result = new List<DeclarationGroupSummary>();
-        foreach (var g in groups)
+        foreach (var g in UltimaBcsTaxRules.DeclarationGroups(taxYear))
         {
             var subset = codes.Where(c => g.IncomeCodes.Contains(c.IncomeCode)).ToList();
             if (subset.Count == 0) continue;
@@ -614,12 +676,12 @@ public sealed class UltimaBcsTaxCalculator
             var expense = Round2(subset.Sum(x => x.ExpenseRub + x.CommissionRub));
             var taxBase = Round2(subset.Sum(x => x.TaxBaseRub));
             var withheld = Round2(subset.Sum(x => x.TaxWithheldRub));
-            var (tax13, tax15) = SplitProgressiveTax(taxBase, taxYear);
+            var (tax13, tax15) = UltimaBcsTaxRules.SplitProgressiveTax(taxBase, taxYear);
             var due = Math.Max(0, Round0(tax13 + tax15) - Round0(withheld));
 
             result.Add(new DeclarationGroupSummary
             {
-                GroupCode = g.Code,
+                GroupCode = g.GroupCode,
                 Title = g.Title,
                 IncomeCodes = g.IncomeCodes,
                 IncomeRub = income,
@@ -633,17 +695,6 @@ public sealed class UltimaBcsTaxCalculator
         }
 
         return result;
-    }
-
-    private static (decimal Tax13, decimal Tax15) SplitProgressiveTax(decimal taxBase, int taxYear)
-    {
-        if (taxBase <= 0) return (0, 0);
-
-        // 2024: порог 5 млн; 2025–2026: 2.4 млн
-        var threshold = taxYear <= 2024 ? 5_000_000m : 2_400_000m;
-        var base13 = Math.Min(taxBase, threshold);
-        var base15 = Math.Max(0, taxBase - threshold);
-        return (base13 * 0.13m, base15 * 0.15m);
     }
 
     private static TaxOperation CreateOp(
@@ -752,7 +803,10 @@ public sealed class UltimaBcsTaxCalculator
         public WorkingLot(SecurityTransfer transfer, bool fromDb)
         {
             FromDb = fromDb;
-            Date = DateParsing.ParseRu(transfer.TradeDate) ?? DateOnly.MinValue;
+            // Для курса расхода и FIFO — Payment Date (дата расчёта), иначе Trade Date
+            Date = DateParsing.ParseRu(transfer.PaymentDate)
+                   ?? DateParsing.ParseRu(transfer.TradeDate)
+                   ?? DateOnly.MinValue;
             Isin = transfer.Isin;
             Ticker = transfer.Issuer;
             TradeId = transfer.TradeId;

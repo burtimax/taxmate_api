@@ -29,6 +29,13 @@ public sealed class ManualExpenseOverride
     public string? Note { get; set; }
 }
 
+/// <summary>Часть комиссии в валюте на конкретную дату курса ЦБ.</summary>
+public sealed class CommissionFxLeg
+{
+    public decimal AmountFx { get; set; }
+    public DateOnly Date { get; set; }
+}
+
 public sealed class TaxOperation
 {
     public string Id { get; set; } = "";
@@ -52,6 +59,12 @@ public sealed class TaxOperation
     public decimal? TaxWithheldFx { get; set; }
     public decimal? TaxRatePercent { get; set; }
     public decimal? CommissionFx { get; set; }
+
+    /// <summary>
+    /// Комиссии с разными датами курса (покупка FIFO vs продажа).
+    /// Если пусто — CommissionFx конвертируется курсом IncomeDate.
+    /// </summary>
+    public List<CommissionFxLeg> CommissionLegs { get; set; } = [];
 
     public decimal? IncomeFxRate { get; set; }
     public decimal? ExpenseFxRate { get; set; }

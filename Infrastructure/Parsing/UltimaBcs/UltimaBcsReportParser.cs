@@ -80,6 +80,7 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         if (string.IsNullOrWhiteSpace(securitiesSection))
             securitiesSection = Between(transactionsSection, "Securities transfers", "");
         report.SecurityTransfers = ParseSecurityTransfers(securitiesSection);
+        EnrichSecuritiesFromCash(report.SecurityTransfers, report.CashTransfers);
 
         var tradesSection = Between(text, "3. TRADES / REPO TRADES / FUNDS PLACEMENT", "4. OUTSTANDING POSITION");
         if (string.IsNullOrWhiteSpace(tradesSection))
@@ -199,6 +200,12 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         return list;
     }
 
+    private static readonly Regex BrokerageFeeTradeIdRegex =
+        new(@"Brokerage\s+fee.*?Trade\s+ID\s+(?<id>\S+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex TradeSettlementSecuritiesIdRegex =
+        new(@"Trade\s+settlement\s+Securities\s*№?\s*(?<id>\S+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static List<SecurityTransfer> ParseSecurityTransfers(string sectionText)
     {
         var list = new List<SecurityTransfer>();
@@ -222,6 +229,57 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             });
         }
         return list;
+    }
+
+    /// <summary>
+    /// 2.2 не содержит Payment Date и Brokerage fee — подтягиваем из 2.1 по Trade ID.
+    /// Payment Date = дата строки Trade settlement Securities; Commission = Debit Brokerage fee.
+    /// </summary>
+    private static void EnrichSecuritiesFromCash(
+        List<SecurityTransfer> securities,
+        List<CashTransfer> cash)
+    {
+        if (securities.Count == 0 || cash.Count == 0) return;
+
+        var feesByTradeId = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var paymentDateByTradeId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var t in cash)
+        {
+            var details = t.Details ?? "";
+            if (string.IsNullOrWhiteSpace(details)) continue;
+
+            if (string.Equals(t.Type, "Debit", StringComparison.OrdinalIgnoreCase))
+            {
+                var fee = BrokerageFeeTradeIdRegex.Match(details);
+                if (fee.Success && t.Amount is not null)
+                {
+                    var id = fee.Groups["id"].Value.Trim().TrimEnd(',', '.', ';');
+                    if (!string.IsNullOrWhiteSpace(id))
+                        feesByTradeId[id] = feesByTradeId.GetValueOrDefault(id) + t.Amount.Value;
+                }
+            }
+
+            var settlement = TradeSettlementSecuritiesIdRegex.Match(details);
+            if (settlement.Success && !string.IsNullOrWhiteSpace(t.Date))
+            {
+                var id = settlement.Groups["id"].Value.Trim().TrimEnd(',', '.', ';');
+                if (!string.IsNullOrWhiteSpace(id))
+                    paymentDateByTradeId[id] = t.Date!;
+            }
+        }
+
+        foreach (var s in securities)
+        {
+            if (string.IsNullOrWhiteSpace(s.TradeId)) continue;
+
+            if (feesByTradeId.TryGetValue(s.TradeId, out var commission))
+                s.Commission = (s.Commission ?? 0m) + commission;
+
+            if (string.IsNullOrWhiteSpace(s.PaymentDate) &&
+                paymentDateByTradeId.TryGetValue(s.TradeId, out var paymentDate))
+                s.PaymentDate = paymentDate;
+        }
     }
 
     private static decimal? ParseOptionalDecimal(string value)
