@@ -12,7 +12,8 @@ public sealed class RecalculateUltimaBcsEndpoint : Endpoint<RecalculateRequest, 
 
     public override void Configure()
     {
-        Post("/api/reports/ultima-bcs/recalculate");
+        Post("recalculate");
+        Group<UltimaBcsGroupEndpoints>();
         AllowAnonymous();
     }
 

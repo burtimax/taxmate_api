@@ -190,6 +190,29 @@ public sealed class ExplanationExcelExporter : IExplanationExcelExporter
             row++;
         }
 
+        if (dividends.Count > 0)
+        {
+            ws.Cell(row, 1).Value = "ИТОГО";
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            ws.Cell(row, 3).Value = dividends.Sum(x => x.IncomeAmountFx);
+            ws.Cell(row, 8).Value = dividends.Sum(x => x.IncomeAmountRub);
+            var taxRubTotal = dividends.Sum(o =>
+            {
+                var tax = FindMatchingWithholding(o, withholdings);
+                return tax?.TaxWithheldRub ?? o.TaxWithheldRub;
+            });
+            ws.Cell(row, 9).Value = taxRubTotal;
+            FormatMoney(ws.Range(row, 3, row, 10));
+        }
+
+        // Открытые позиции — без налоговой базы
+        if (result.OpenPositions.Count > 0)
+        {
+            row += 2;
+            ws.Cell(row++, 1).Value = "Открытые позиции (перенос, без НБ)";
+            ws.Cell(row - 1, 1).Style.Font.Bold = true;
+        }
+
         ws.Columns().AdjustToContents();
     }
 
@@ -246,6 +269,36 @@ public sealed class ExplanationExcelExporter : IExplanationExcelExporter
             if (o.Status == OperationStatus.NeedsManualExpense)
                 ws.Range(row, 1, row, 18).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF3CD");
             row++;
+        }
+
+        if (result.OpenPositions.Count > 0)
+        {
+            row += 2;
+            ws.Cell(row, 1).Value = "Открытые позиции (перенос на следующий год, без налоговой базы)";
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            row++;
+            var openHeaders = new[]
+            {
+                "ISIN", "Тикер", "Вид", "Остаток qty", "Дата покупки", "Валюта",
+                "Себестоимость FX", "Комиссия FX", "Код"
+            };
+            for (var i = 0; i < openHeaders.Length; i++)
+                ws.Cell(row, i + 1).Value = openHeaders[i];
+            StyleHeader(ws.Range(row, 1, row, openHeaders.Length));
+            row++;
+            foreach (var p in result.OpenPositions)
+            {
+                ws.Cell(row, 1).Value = p.InstrumentKey;
+                ws.Cell(row, 2).Value = p.Ticker;
+                ws.Cell(row, 3).Value = p.AssetKind;
+                ws.Cell(row, 4).Value = p.QuantityRemaining;
+                ws.Cell(row, 5).Value = DateParsing.FormatRu(p.PurchaseDate);
+                ws.Cell(row, 6).Value = p.Currency;
+                ws.Cell(row, 7).Value = p.PurchaseCostFx;
+                ws.Cell(row, 8).Value = p.CommissionFx;
+                ws.Cell(row, 9).Value = p.TaxCodeHint;
+                row++;
+            }
         }
 
         ws.Columns().AdjustToContents();

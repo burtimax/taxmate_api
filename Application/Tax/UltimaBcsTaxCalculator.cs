@@ -18,22 +18,26 @@ public sealed class UltimaBcsTaxCalculator
 
     public async Task<TaxCalculationResult> CalculateAsync(
         UltimaBcsReportDocument document,
-        IFxRateProvider fx,
+        IFxRateService fx,
         IReadOnlyList<ManualExpenseOverride>? manualExpenses = null,
+        IReadOnlyList<PriorSecurityLot>? priorLots = null,
         CancellationToken ct = default)
     {
         var ops = new List<TaxOperation>();
         var issues = new List<string>();
+        var consumptions = new List<LotConsumption>();
         var manualMap = (manualExpenses ?? [])
             .Where(x => !string.IsNullOrWhiteSpace(x.OperationId))
             .ToDictionary(x => x.OperationId, StringComparer.OrdinalIgnoreCase);
 
         BuildCashIncomeOperations(document, ops, issues);
-        BuildSecuritySaleOperations(document, ops, issues, manualMap);
+        var openPositions = BuildSecuritySaleOperations(document, ops, issues, manualMap, priorLots, consumptions);
 
-        // Сначала подставляем расходы (даты покупок), затем грузим курсы
         foreach (var op in ops.Where(o => o.Kind == IncomeKind.DerivativeClose))
             ApplyDerivativeExpense(document, op, issues);
+
+        // Комиссия покупки ПФИ (если есть в cash Debit около Trade ID) — учитываем в расходе закрытия
+        ApplyDerivativePurchaseCommissions(document, ops);
 
         foreach (var op in ops)
         {
@@ -45,6 +49,7 @@ public sealed class UltimaBcsTaxCalculator
         await fx.EnsureRatesAsync(rateRequests, ct);
 
         ApplyFxAndExpenses(ops, fx, issues);
+        AttachPurchaseFxHints(ops, fx);
 
         var taxYear = ResolveTaxYear(document);
         var codeSummaries = BuildCodeSummaries(ops);
@@ -62,6 +67,8 @@ public sealed class UltimaBcsTaxCalculator
             Operations = ops.OrderBy(o => o.IncomeDate).ThenBy(o => o.IncomeCode).ToList(),
             CodeSummaries = codeSummaries,
             DeclarationGroups = groups,
+            OpenPositions = openPositions,
+            PriorLotConsumptions = consumptions,
             Issues = issues
         };
     }
@@ -191,19 +198,30 @@ public sealed class UltimaBcsTaxCalculator
         }
     }
 
-    private static void BuildSecuritySaleOperations(
+    private static List<OpenPositionCarry> BuildSecuritySaleOperations(
         UltimaBcsReportDocument document,
         List<TaxOperation> ops,
         List<string> issues,
-        Dictionary<string, ManualExpenseOverride> manualMap)
+        Dictionary<string, ManualExpenseOverride> manualMap,
+        IReadOnlyList<PriorSecurityLot>? priorLots,
+        List<LotConsumption> consumptions)
     {
-        var buys = document.SecurityTransfers
+        var yearBuys = document.SecurityTransfers
             .Where(x => string.Equals(x.OperationType, "Buy", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(x.OperationType, "Purchase", StringComparison.OrdinalIgnoreCase))
-            .Select(x => new SecurityLot(x))
+            .Select(x => new WorkingLot(x, fromDb: false))
             .Where(x => x.RemainingQty > 0 && !string.IsNullOrWhiteSpace(x.Isin))
             .OrderBy(x => x.Date)
             .ToList();
+
+        var dbLots = (priorLots ?? [])
+            .Where(x => x.RemainingQty > 0 && !string.IsNullOrWhiteSpace(x.InstrumentKey))
+            .Select(x => new WorkingLot(x))
+            .OrderBy(x => x.Date)
+            .ToList();
+
+        // FIFO по дате покупки: лоты года и открытые из БД в общем пуле
+        var fifoPool = yearBuys.Concat(dbLots).OrderBy(x => x.Date).ToList();
 
         var sells = document.SecurityTransfers
             .Where(x => string.Equals(x.OperationType, "Sell", StringComparison.OrdinalIgnoreCase))
@@ -212,44 +230,60 @@ public sealed class UltimaBcsTaxCalculator
         for (var i = 0; i < sells.Count; i++)
         {
             var sell = sells[i];
-            var date = DateParsing.ParseRu(sell.TradeDate);
-            if (date is null || sell.Amount is null || string.IsNullOrWhiteSpace(sell.Currency))
+            var tradeDate = DateParsing.ParseRu(sell.TradeDate);
+            var paymentDate = DateParsing.ParseRu(sell.PaymentDate) ?? tradeDate;
+            if (paymentDate is null || sell.Amount is null || string.IsNullOrWhiteSpace(sell.Currency))
             {
                 issues.Add($"Пропущена продажа ЦБ: {sell.TradeDate} {sell.Isin}");
                 continue;
             }
 
             var code = ResolveSecurityIncomeCode(sell.Venue);
-            var id = $"sell-{i}-{sell.Isin}-{date.Value:yyyyMMdd}";
+            var id = $"sell-{i}-{sell.Isin}-{paymentDate.Value:yyyyMMdd}";
             var qty = sell.Quantity ?? 0m;
             decimal matchedQty = 0;
             decimal expenseFx = 0;
+            decimal commissionFromLots = 0;
             DateOnly? expenseDate = null;
             string? expenseCurrency = null;
             var matched = false;
+            var expenseTradeIds = new List<string>();
 
             if (qty > 0 && !string.IsNullOrWhiteSpace(sell.Isin))
             {
-                foreach (var lot in buys.Where(b =>
+                foreach (var lot in fifoPool.Where(b =>
                              string.Equals(b.Isin, sell.Isin, StringComparison.OrdinalIgnoreCase) &&
                              b.RemainingQty > 0 &&
-                             b.Date <= date.Value))
+                             b.Date <= paymentDate.Value))
                 {
                     var take = Math.Min(lot.RemainingQty, qty - matchedQty);
                     if (take <= 0) break;
 
-                    var unitCost = lot.UnitCost;
-                    expenseFx += unitCost * take;
+                    expenseFx += lot.UnitCost * take;
+                    commissionFromLots += lot.CommissionPerUnit * take;
                     lot.RemainingQty -= take;
                     matchedQty += take;
                     expenseDate ??= lot.Date;
                     expenseCurrency ??= lot.Currency;
                     matched = true;
+                    if (!string.IsNullOrWhiteSpace(lot.TradeId) &&
+                        !expenseTradeIds.Contains(lot.TradeId, StringComparer.OrdinalIgnoreCase))
+                        expenseTradeIds.Add(lot.TradeId);
+
+                    if (lot.FromDb && lot.LotId is Guid lotId)
+                    {
+                        var existing = consumptions.FirstOrDefault(c => c.LotId == lotId);
+                        if (existing is null)
+                            consumptions.Add(new LotConsumption { LotId = lotId, QuantityConsumed = take });
+                        else
+                            existing.QuantityConsumed += take;
+                    }
 
                     if (matchedQty >= qty) break;
                 }
             }
 
+            var sellCommission = sell.Commission ?? 0m;
             var needsManual = !matched || matchedQty < qty;
             if (manualMap.ContainsKey(id))
                 needsManual = false;
@@ -258,7 +292,7 @@ public sealed class UltimaBcsTaxCalculator
                 id: id,
                 kind: IncomeKind.SecuritySale,
                 code: code,
-                date: date.Value,
+                date: paymentDate.Value,
                 currency: sell.Currency!,
                 description: $"{sell.AssetType} Sell {sell.Issuer ?? sell.Isin} qty={sell.Quantity}",
                 tradeId: sell.TradeId,
@@ -267,17 +301,17 @@ public sealed class UltimaBcsTaxCalculator
                 ticker: sell.Issuer,
                 venue: sell.Venue,
                 quantity: sell.Quantity,
-                commissionFx: sell.Commission);
+                commissionFx: sellCommission + commissionFromLots);
 
             if (matched && expenseFx > 0)
             {
                 op.ExpenseAmountFx = expenseFx;
                 op.ExpenseDate = expenseDate;
+                op.ExpenseTradeIds = expenseTradeIds;
                 if (!string.IsNullOrWhiteSpace(expenseCurrency))
                     op.Currency = sell.Currency!;
             }
 
-            // Floating-point qty noise: если почти всё покрыто FIFO — считаем ок
             if (needsManual && matchedQty > 0 && qty > 0 && matchedQty / qty >= 0.999m)
             {
                 needsManual = false;
@@ -289,10 +323,54 @@ public sealed class UltimaBcsTaxCalculator
                 op.Status = OperationStatus.NeedsManualExpense;
                 op.StatusMessage = matchedQty > 0
                     ? $"Найдена только часть покупки ({matchedQty} из {qty}). Укажите расходы вручную."
-                    : "Покупка не найдена в отчёте. Укажите расходы вручную.";
+                    : "Покупка не найдена в отчёте и в открытых позициях. Укажите расходы вручную.";
             }
 
             ops.Add(op);
+        }
+
+        // Открытые позиции = остатки покупок текущего года (без НБ)
+        var open = new List<OpenPositionCarry>();
+        foreach (var lot in yearBuys.Where(x => x.RemainingQty > 0.0000001m))
+        {
+            var fraction = lot.OriginalQty > 0 ? lot.RemainingQty / lot.OriginalQty : 0;
+            open.Add(new OpenPositionCarry
+            {
+                InstrumentKey = lot.Isin!,
+                Ticker = lot.Ticker,
+                AssetKind = lot.AssetKind,
+                QuantityRemaining = lot.RemainingQty,
+                QuantityOriginal = lot.OriginalQty,
+                PurchaseDate = lot.Date,
+                Currency = lot.Currency,
+                PurchaseCostFx = Round8(lot.PurchaseCostFx * fraction),
+                CommissionFx = Round8(lot.CommissionFx * fraction),
+                TaxCodeHint = lot.TaxCodeHint,
+                Venue = lot.Venue
+            });
+        }
+
+        return open;
+    }
+
+    private static void ApplyDerivativePurchaseCommissions(UltimaBcsReportDocument document, List<TaxOperation> ops)
+    {
+        foreach (var op in ops.Where(o => o.Kind == IncomeKind.DerivativeClose && !string.IsNullOrWhiteSpace(o.TradeId)))
+        {
+            var commission = document.CashTransfers
+                .Where(t => string.Equals(t.Type, "Debit", StringComparison.OrdinalIgnoreCase))
+                .Where(t => (t.Details ?? "").Contains(op.TradeId!, StringComparison.OrdinalIgnoreCase))
+                .Where(t =>
+                {
+                    var d = t.Details ?? "";
+                    return d.Contains("commission", StringComparison.OrdinalIgnoreCase)
+                           || d.Contains("fee", StringComparison.OrdinalIgnoreCase)
+                           || d.Contains("комис", StringComparison.OrdinalIgnoreCase);
+                })
+                .Sum(t => t.Amount ?? 0);
+
+            if (commission > 0)
+                op.CommissionFx = (op.CommissionFx ?? 0) + commission;
         }
     }
 
@@ -317,7 +395,7 @@ public sealed class UltimaBcsTaxCalculator
 
     private static void ApplyFxAndExpenses(
         List<TaxOperation> ops,
-        IFxRateProvider fx,
+        IFxRateService fx,
         List<string> issues)
     {
         foreach (var op in ops)
@@ -378,6 +456,16 @@ public sealed class UltimaBcsTaxCalculator
         }
     }
 
+    private static void AttachPurchaseFxHints(List<TaxOperation> ops, IFxRateService fx)
+    {
+        foreach (var op in ops.Where(o => o.ExpenseDate is not null && o.ExpenseFxRate is null))
+        {
+            var rate = fx.GetRate(op.Currency, op.ExpenseDate!.Value);
+            if (rate is not null)
+                op.ExpenseFxRate = rate;
+        }
+    }
+
     private static void ApplyDerivativeExpense(UltimaBcsReportDocument document, TaxOperation op, List<string> issues)
     {
         if (string.IsNullOrWhiteSpace(op.TradeId))
@@ -404,7 +492,6 @@ public sealed class UltimaBcsTaxCalculator
             (string.Equals(t.Kind, "New", StringComparison.OrdinalIgnoreCase) ||
              string.IsNullOrWhiteSpace(t.Kind)));
 
-        // Prefer the New/purchase trade for expense basis when closing
         var purchase = document.Trades
             .Where(t => string.Equals(t.TradeId, op.TradeId, StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(t.BuySell, "Buy", StringComparison.OrdinalIgnoreCase))
@@ -424,10 +511,8 @@ public sealed class UltimaBcsTaxCalculator
         var coefficient = purchase.ValueCoefficient ?? 1m;
         op.ExpenseAmountFx = purchase.Notional.Value * coefficient;
         op.ExpenseDate = DateParsing.ParseRu(purchase.TradeDate);
-        if (!string.IsNullOrWhiteSpace(purchase.Currency))
-        {
-            // expense currency should match purchase; keep income currency for income conversion
-        }
+        if (!string.IsNullOrWhiteSpace(op.TradeId))
+            op.ExpenseTradeIds = [op.TradeId];
     }
 
     private static void ApplyManualExpense(TaxOperation op, ManualExpenseOverride manual)
@@ -477,6 +562,7 @@ public sealed class UltimaBcsTaxCalculator
             var withheld = Round2(
                 withholdingOps.Sum(x => x.TaxWithheldRub) +
                 incomeOps.Sum(x => x.TaxWithheldRub));
+            // Для 1530 комиссии идут в «Удержано» (расход↑) — уже учтены в commission/financial
             var taxBase = financial > 0 ? financial : 0;
             var loss = financial < 0 ? Math.Abs(financial) : 0;
 
@@ -499,12 +585,24 @@ public sealed class UltimaBcsTaxCalculator
 
     private static List<DeclarationGroupSummary> BuildDeclarationGroups(List<TaxCodeSummary> codes, int taxYear)
     {
-        var groups = new List<(string Code, string Title, string[] IncomeCodes)>
+        // 2024: ЦБ и ПФИ в группе 03; с 2025 — в группе 02
+        List<(string Code, string Title, string[] IncomeCodes)> groups;
+        if (taxYear <= 2024)
         {
-            ("01", "Дивиденды", ["1010"]),
-            ("02", "Операции с ЦБ", ["1530", "1531"]),
-            ("03", "Операции с ПФИ", ["1533"]),
-        };
+            groups =
+            [
+                ("01", "Дивиденды", ["1010"]),
+                ("03", "Операции с ЦБ и ПФИ", ["1530", "1531", "1533"]),
+            ];
+        }
+        else
+        {
+            groups =
+            [
+                ("01", "Дивиденды", ["1010"]),
+                ("02", "Операции с ЦБ и ПФИ", ["1530", "1531", "1533"]),
+            ];
+        }
 
         var result = new List<DeclarationGroupSummary>();
         foreach (var g in groups)
@@ -541,11 +639,10 @@ public sealed class UltimaBcsTaxCalculator
     {
         if (taxBase <= 0) return (0, 0);
 
-        // 2024–2026: 13% up to 2.4M, 15% above. From 2027 broader scale — keep 13/15 for v1.
-        const decimal threshold = 2_400_000m;
+        // 2024: порог 5 млн; 2025–2026: 2.4 млн
+        var threshold = taxYear <= 2024 ? 5_000_000m : 2_400_000m;
         var base13 = Math.Min(taxBase, threshold);
         var base15 = Math.Max(0, taxBase - threshold);
-        _ = taxYear;
         return (base13 * 0.13m, base15 * 0.15m);
     }
 
@@ -648,23 +745,60 @@ public sealed class UltimaBcsTaxCalculator
 
     private static decimal Round2(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
     private static decimal Round0(decimal value) => Math.Round(value, 0, MidpointRounding.AwayFromZero);
+    private static decimal Round8(decimal value) => Math.Round(value, 8, MidpointRounding.AwayFromZero);
 
-    private sealed class SecurityLot
+    private sealed class WorkingLot
     {
-        public SecurityLot(SecurityTransfer transfer)
+        public WorkingLot(SecurityTransfer transfer, bool fromDb)
         {
+            FromDb = fromDb;
             Date = DateParsing.ParseRu(transfer.TradeDate) ?? DateOnly.MinValue;
             Isin = transfer.Isin;
+            Ticker = transfer.Issuer;
+            TradeId = transfer.TradeId;
             Currency = transfer.Currency ?? "USD";
-            RemainingQty = transfer.Quantity ?? 0;
-            var amount = transfer.Amount ?? ((transfer.Price ?? 0) * RemainingQty);
-            UnitCost = RemainingQty > 0 ? amount / RemainingQty : 0;
+            OriginalQty = transfer.Quantity ?? 0;
+            RemainingQty = OriginalQty;
+            PurchaseCostFx = transfer.Amount ?? ((transfer.Price ?? 0) * OriginalQty);
+            CommissionFx = transfer.Commission ?? 0;
+            AssetKind = string.Equals(transfer.AssetType, "Bonds", StringComparison.OrdinalIgnoreCase) ? "bond" : "share";
+            TaxCodeHint = ResolveSecurityIncomeCode(transfer.Venue);
+            Venue = transfer.Venue;
+            UnitCost = OriginalQty > 0 ? PurchaseCostFx / OriginalQty : 0;
+            CommissionPerUnit = OriginalQty > 0 ? CommissionFx / OriginalQty : 0;
         }
 
+        public WorkingLot(PriorSecurityLot prior)
+        {
+            FromDb = true;
+            LotId = prior.LotId;
+            Date = prior.PurchaseDate;
+            Isin = prior.InstrumentKey;
+            Currency = prior.Currency;
+            OriginalQty = prior.RemainingQty;
+            RemainingQty = prior.RemainingQty;
+            UnitCost = prior.UnitCostFx;
+            CommissionPerUnit = prior.CommissionFxPerUnit;
+            PurchaseCostFx = prior.UnitCostFx * prior.RemainingQty;
+            CommissionFx = prior.CommissionFxPerUnit * prior.RemainingQty;
+            AssetKind = "share";
+        }
+
+        public bool FromDb { get; }
+        public Guid? LotId { get; }
         public DateOnly Date { get; }
         public string? Isin { get; }
+        public string? Ticker { get; }
+        public string? TradeId { get; }
         public string Currency { get; }
         public decimal RemainingQty { get; set; }
+        public decimal OriginalQty { get; }
         public decimal UnitCost { get; }
+        public decimal CommissionPerUnit { get; }
+        public decimal PurchaseCostFx { get; }
+        public decimal CommissionFx { get; }
+        public string AssetKind { get; }
+        public string? TaxCodeHint { get; }
+        public string? Venue { get; }
     }
 }

@@ -14,7 +14,8 @@ public sealed class ExportUltimaBcsDeclarationEndpoint : Endpoint<ExportDeclarat
 
     public override void Configure()
     {
-        Post("/api/reports/ultima-bcs/export-declaration");
+        Post("export-declaration");
+        Group<UltimaBcsGroupEndpoints>();
         AllowAnonymous();
     }
 

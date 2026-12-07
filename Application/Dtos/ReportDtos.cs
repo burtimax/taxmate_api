@@ -7,12 +7,39 @@ public sealed class ParseReportResponse
     public string SessionId { get; set; } = "";
     public string ReportTypeId { get; set; } = "";
     public string? FileName { get; set; }
+    public Guid? ReportId { get; set; }
+    public Guid? ClientId { get; set; }
     public ReportMetaDto Meta { get; set; } = new();
     public List<TaxOperationDto> Operations { get; set; } = [];
     public List<TaxCodeSummaryDto> Summary { get; set; } = [];
     public List<DeclarationGroupDto> DeclarationGroups { get; set; } = [];
+    public List<OpenPositionDto> OpenPositions { get; set; } = [];
     public List<string> Issues { get; set; } = [];
     public int NeedsManualExpenseCount { get; set; }
+    public ReportConflictDto? Conflict { get; set; }
+}
+
+public sealed class ReportConflictDto
+{
+    public Guid ExistingReportId { get; set; }
+    public int TaxYear { get; set; }
+    public string? ClientName { get; set; }
+    public string? SourceFileName { get; set; }
+    public string? UpdatedAt { get; set; }
+    public string Status { get; set; } = "";
+}
+
+public sealed class OpenPositionDto
+{
+    public string InstrumentKey { get; set; } = "";
+    public string? Ticker { get; set; }
+    public string AssetKind { get; set; } = "";
+    public decimal QuantityRemaining { get; set; }
+    public string PurchaseDate { get; set; } = "";
+    public string Currency { get; set; } = "";
+    public decimal PurchaseCostFx { get; set; }
+    public decimal CommissionFx { get; set; }
+    public string? TaxCodeHint { get; set; }
 }
 
 public sealed class ReportMetaDto
@@ -35,13 +62,16 @@ public sealed class TaxOperationDto
     public string CurrencyNumericCode { get; set; } = "";
     public string Description { get; set; } = "";
     public string? TradeId { get; set; }
+    public List<string> ExpenseTradeIds { get; set; } = [];
     public string? Isin { get; set; }
+    public string? Ticker { get; set; }
     public string? Venue { get; set; }
     public decimal? Quantity { get; set; }
     public decimal IncomeAmountFx { get; set; }
     public decimal? ExpenseAmountFx { get; set; }
     public decimal? TaxWithheldFx { get; set; }
     public decimal? TaxRatePercent { get; set; }
+    public decimal? CommissionFx { get; set; }
     public decimal? IncomeFxRate { get; set; }
     public decimal? ExpenseFxRate { get; set; }
     public string? ExpenseDate { get; set; }
@@ -126,6 +156,8 @@ public static class ReportDtoMapper
             SessionId = session.SessionId,
             ReportTypeId = session.ReportTypeId,
             FileName = session.FileName,
+            ReportId = session.ReportId,
+            ClientId = session.ClientId,
             Meta = new ReportMetaDto
             {
                 ClientName = c.ClientName,
@@ -160,10 +192,35 @@ public static class ReportDtoMapper
                 Tax15Rub = g.Tax15Rub,
                 TaxDueRub = g.TaxDueRub
             }).ToList(),
+            OpenPositions = c.OpenPositions.Select(o => new OpenPositionDto
+            {
+                InstrumentKey = o.InstrumentKey,
+                Ticker = o.Ticker,
+                AssetKind = o.AssetKind,
+                QuantityRemaining = o.QuantityRemaining,
+                PurchaseDate = Common.DateParsing.FormatRu(o.PurchaseDate),
+                Currency = o.Currency,
+                PurchaseCostFx = o.PurchaseCostFx,
+                CommissionFx = o.CommissionFx,
+                TaxCodeHint = o.TaxCodeHint
+            }).ToList(),
             Issues = c.Issues,
             NeedsManualExpenseCount = c.NeedsManualExpenseCount
         };
     }
+
+    public static ParseReportResponse FromConflict(Abstractions.TaxReportConflict conflict) => new()
+    {
+        Conflict = new ReportConflictDto
+        {
+            ExistingReportId = conflict.ExistingReportId,
+            TaxYear = conflict.Existing.TaxYear,
+            ClientName = conflict.Existing.ClientName,
+            SourceFileName = conflict.Existing.SourceFileName,
+            UpdatedAt = (conflict.Existing.UpdatedAt ?? conflict.Existing.CreatedAt).ToString("O"),
+            Status = conflict.Existing.Status
+        }
+    };
 
     public static List<ManualExpenseOverride> ToOverrides(IEnumerable<ManualExpenseDto> dtos)
         => dtos.Select(d => new ManualExpenseOverride
@@ -186,13 +243,18 @@ public static class ReportDtoMapper
         CurrencyNumericCode = o.CurrencyNumericCode,
         Description = o.Description,
         TradeId = o.TradeId,
+        ExpenseTradeIds = o.ExpenseTradeIds.Count > 0
+            ? o.ExpenseTradeIds.ToList()
+            : [],
         Isin = o.Isin,
+        Ticker = o.Ticker,
         Venue = o.Venue,
         Quantity = o.Quantity,
         IncomeAmountFx = o.IncomeAmountFx,
         ExpenseAmountFx = o.ExpenseAmountFx,
         TaxWithheldFx = o.TaxWithheldFx,
         TaxRatePercent = o.TaxRatePercent,
+        CommissionFx = o.CommissionFx,
         IncomeFxRate = o.IncomeFxRate,
         ExpenseFxRate = o.ExpenseFxRate,
         ExpenseDate = o.ExpenseDate is null ? null : Common.DateParsing.FormatRu(o.ExpenseDate.Value),

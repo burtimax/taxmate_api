@@ -27,6 +27,7 @@ public sealed class CashTransfer
 public sealed class SecurityTransfer
 {
     public string? TradeDate { get; set; }
+    public string? PaymentDate { get; set; }
     public string? TradeId { get; set; }
     public string? AssetType { get; set; }
     public string? Isin { get; set; }

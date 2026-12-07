@@ -13,7 +13,8 @@ public sealed class ExportUltimaBcsEndpoint : Endpoint<ExportRequest>
 
     public override void Configure()
     {
-        Post("/api/reports/ultima-bcs/export");
+        Post("export");
+        Group<UltimaBcsGroupEndpoints>();
         AllowAnonymous();
     }
 

@@ -6,7 +6,8 @@ public sealed class HealthEndpoint : EndpointWithoutRequest<object>
 {
     public override void Configure()
     {
-        Get("/api/health");
+        Get("health");
+        Group<HealthGroupEndpoints>();
         AllowAnonymous();
     }
 

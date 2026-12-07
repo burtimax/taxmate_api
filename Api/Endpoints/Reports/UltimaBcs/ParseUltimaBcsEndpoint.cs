@@ -7,6 +7,7 @@ namespace Api.Endpoints.Reports.UltimaBcs;
 public sealed class ParseUltimaBcsRequest
 {
     public IFormFile File { get; set; } = null!;
+    public bool OverwriteExisting { get; set; }
 }
 
 public sealed class ParseUltimaBcsEndpoint : Endpoint<ParseUltimaBcsRequest, ParseReportResponse>
@@ -17,7 +18,8 @@ public sealed class ParseUltimaBcsEndpoint : Endpoint<ParseUltimaBcsRequest, Par
 
     public override void Configure()
     {
-        Post("/api/reports/ultima-bcs/parse");
+        Post("parse");
+        Group<UltimaBcsGroupEndpoints>();
         AllowAnonymous();
         AllowFileUploads();
     }
@@ -32,7 +34,7 @@ public sealed class ParseUltimaBcsEndpoint : Endpoint<ParseUltimaBcsRequest, Par
         }
 
         await using var stream = req.File.OpenReadStream();
-        var result = await _service.ParseAsync(stream, req.File.FileName, ct);
+        var result = await _service.ParseAsync(stream, req.File.FileName, req.OverwriteExisting, ct);
         if (!result.IsSuccess || result.Value is null)
         {
             AddError(result.Error ?? "Ошибка обработки отчёта");
@@ -40,6 +42,19 @@ public sealed class ParseUltimaBcsEndpoint : Endpoint<ParseUltimaBcsRequest, Par
             return;
         }
 
-        await SendAsync(ReportDtoMapper.FromSession(result.Value), cancellation: ct);
+        if (result.Value.Conflict is not null)
+        {
+            await SendAsync(ReportDtoMapper.FromConflict(result.Value.Conflict), cancellation: ct);
+            return;
+        }
+
+        if (result.Value.Session is null)
+        {
+            AddError("Не удалось создать сессию отчёта");
+            await SendErrorsAsync(cancellation: ct);
+            return;
+        }
+
+        await SendAsync(ReportDtoMapper.FromSession(result.Value.Session), cancellation: ct);
     }
 }

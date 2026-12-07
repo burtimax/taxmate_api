@@ -40,6 +40,8 @@ public sealed class TaxOperation
     public string CurrencyNumericCode { get; set; } = "840";
     public string Description { get; set; } = "";
     public string? TradeId { get; set; }
+    /// <summary>Trade ID покупок (FIFO / ПФИ), чтобы найти расход в документе.</summary>
+    public List<string> ExpenseTradeIds { get; set; } = [];
     public string? Isin { get; set; }
     public string? Ticker { get; set; }
     public string? Venue { get; set; }
@@ -105,6 +107,8 @@ public sealed class TaxCalculationResult
     public List<TaxOperation> Operations { get; set; } = [];
     public List<TaxCodeSummary> CodeSummaries { get; set; } = [];
     public List<DeclarationGroupSummary> DeclarationGroups { get; set; } = [];
+    public List<OpenPositionCarry> OpenPositions { get; set; } = [];
+    public List<LotConsumption> PriorLotConsumptions { get; set; } = [];
     public List<string> Issues { get; set; } = [];
     public int NeedsManualExpenseCount => Operations.Count(o => o.Status == OperationStatus.NeedsManualExpense);
 }

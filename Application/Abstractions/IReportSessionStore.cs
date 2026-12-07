@@ -8,6 +8,8 @@ public sealed class ReportSession
     public string SessionId { get; set; } = "";
     public string ReportTypeId { get; set; } = "";
     public string? FileName { get; set; }
+    public Guid? ReportId { get; set; }
+    public Guid? ClientId { get; set; }
     public UltimaBcsReportDocument Document { get; set; } = new();
     public TaxCalculationResult Calculation { get; set; } = new();
     public List<ManualExpenseOverride> ManualExpenses { get; set; } = [];
