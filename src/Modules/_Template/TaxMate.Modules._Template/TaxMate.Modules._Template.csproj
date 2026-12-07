@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TaxMate.Modules._Template</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FastEndpoints" Version="5.35.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.4" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\BuildingBlocks\TaxMate.Core\TaxMate.Core.csproj" />
+    <ProjectReference Include="..\..\..\BuildingBlocks\TaxMate.Shared\TaxMate.Shared.csproj" />
+    <!--
+      TODO (только для НАЛОГОВЫХ отчётов): добавьте ссылку на TaxKit.
+      Для технологических (нетаксовых) отчётов TaxKit НЕ подключайте.
+      <ProjectReference Include="..\..\..\BuildingBlocks\TaxMate.TaxKit\TaxMate.TaxKit.csproj" />
+    -->
+    <!-- ЗАПРЕЩЕНО: ссылки на Platform и на другие модули (UltimaBcs и т.д.). -->
+  </ItemGroup>
+</Project>

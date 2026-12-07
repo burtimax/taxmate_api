@@ -1,19 +1,25 @@
 # TaxMate Report Parser API
 
-Бэкенд для парсинга брокерских отчётов Ultima/BCS, расчёта налоговой базы и выгрузки Excel-пояснения к 3‑НДФЛ.
+Бэкенд для парсинга брокерских отчётов, расчёта налоговой базы и выгрузки Excel / декларации.
 
-## Структура
+## Архитектура (модульный монолит)
 
-- `Api` — HTTP (FastEndpoints)
-- `Application` — оркестрация и налоговый калькулятор
-- `Domain` — модели отчёта и налоговой базы
-- `Infrastructure` — PDF-парсер, курсы ЦБ, Excel, session store
-- `Shared` — общие контракты
+См. [docs/ARCHITECTURE_MODULES.md](../docs/ARCHITECTURE_MODULES.md).
+
+| Проект | Роль |
+|--------|------|
+| `src/TaxMate.Api` | Host (FastEndpoints, DI, миграции) |
+| `src/BuildingBlocks/*` | Shared, Core, TaxKit |
+| `src/Modules/Platform` | Клиенты, FX, каталог, Identity |
+| `src/Modules/UltimaBcs` | Отчёт ultima-bcs |
+| `src/Modules/_Template` | Шаблон нового отчёта + HOWTO |
+
+**Новый отчёт:** копируй [`src/Modules/_Template/README.md`](src/Modules/_Template/README.md).
 
 ## Запуск
 
 ```bash
-cd Api
+cd src/TaxMate.Api
 dotnet run
 ```
 
@@ -25,4 +31,5 @@ Swagger: `http://localhost:5080/swagger`
 - `POST /api/reports/ultima-bcs/parse` — загрузка PDF
 - `POST /api/reports/ultima-bcs/recalculate` — пересчёт с ручными расходами
 - `POST /api/reports/ultima-bcs/export` — Excel-пояснение
+- `GET /api/reports` — каталог отчётов
 - `GET /api/health`

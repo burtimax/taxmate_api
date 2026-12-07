@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Align EF Relational for test projects that pull transitive 9.0.1 via InMemory -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.4" Condition="$(MSBuildProjectName.EndsWith('.Tests'))" />
+  </ItemGroup>
+</Project>

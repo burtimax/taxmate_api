@@ -44,6 +44,7 @@ msbuild.wrn
 # Visual Studio 2015
 .vs/
 
-# Local diagnostic / sample fixtures (not part of the product)
+# Local samples / scratch (not part of the product)
 /_diag/
 /_fixtures/
+.env
