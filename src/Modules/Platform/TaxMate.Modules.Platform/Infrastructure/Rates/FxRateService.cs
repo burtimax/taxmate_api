@@ -120,26 +120,31 @@ public sealed class FxRateService : IFxRateService
         foreach (var currency in SyncCurrencies)
         {
             var existing = await _store.GetExistingDatesAsync(currency, from, to, ct);
+            DateOnly? missingMin = null;
+            DateOnly? missingMax = null;
             var missingCount = 0;
             for (var d = from; d <= to; d = d.AddDays(1))
             {
-                if (!existing.Contains(d))
-                    missingCount++;
+                if (existing.Contains(d)) continue;
+                missingCount++;
+                missingMin = missingMin is null || d < missingMin ? d : missingMin;
+                missingMax = missingMax is null || d > missingMax ? d : missingMax;
             }
 
-            if (missingCount == 0)
+            if (missingCount == 0 || missingMin is null || missingMax is null)
             {
                 _logger.LogInformation("Курсы {Currency}: пропусков в {From}-{To} нет", currency, from, to);
                 continue;
             }
 
             _logger.LogInformation(
-                "Курсы {Currency}: отсутствует {Count} дат в {From}-{To}, догрузка ЦБ…",
+                "Курсы {Currency}: отсутствует {Count} дат в {From}-{To}, догрузка ЦБ только вокруг пропусков…",
                 currency, missingCount, from, to);
 
-            var loadFrom = from.AddDays(-14);
-            await FetchOfficialAndUpsertAsync(currency, loadFrom, to, ct);
-            await MaterializeCalendarGapsAsync(currency, from, to, ct);
+            // Не тянем весь архив с 2022: только окно пропусков (+ lookback для переноса на выходные).
+            var loadFrom = missingMin.Value.AddDays(-14);
+            await FetchOfficialAndUpsertAsync(currency, loadFrom, missingMax.Value, ct);
+            await MaterializeCalendarGapsAsync(currency, missingMin.Value, missingMax.Value, ct);
         }
     }
 

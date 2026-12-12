@@ -67,24 +67,20 @@ public sealed class FxRateStore : IFxRateStore
 
             foreach (var write in group)
             {
-                if (map.TryGetValue(write.RateDate, out var entity))
+                // Уже сохранённый курс не трогаем (старт приложения / повторная синхронизация).
+                if (map.ContainsKey(write.RateDate))
+                    continue;
+
+                var created = new FxRateEntity
                 {
-                    entity.Rate = write.Rate;
-                    entity.IsOfficial = write.IsOfficial;
-                }
-                else
-                {
-                    var created = new FxRateEntity
-                    {
-                        Id = Guid.CreateVersion7(),
-                        Currency = currency,
-                        RateDate = write.RateDate,
-                        Rate = write.Rate,
-                        IsOfficial = write.IsOfficial
-                    };
-                    _db.FxRates.Add(created);
-                    map[write.RateDate] = created;
-                }
+                    Id = Guid.CreateVersion7(),
+                    Currency = currency,
+                    RateDate = write.RateDate,
+                    Rate = write.Rate,
+                    IsOfficial = write.IsOfficial
+                };
+                _db.FxRates.Add(created);
+                map[write.RateDate] = created;
             }
         }
 

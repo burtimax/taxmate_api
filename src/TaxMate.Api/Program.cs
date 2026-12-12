@@ -75,9 +75,14 @@ app.UseCors(policy =>
     }
     else
     {
-        var origins = app.Configuration["AllowedOrigins"]?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var origins = app.Configuration["AllowedOrigins"]?
+                          .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                       ?? ["http://localhost:5173"];
-        policy.WithOrigins(origins).AllowAnyMethod().AllowAnyHeader();
+        policy
+            .WithOrigins(origins)
+            .AllowAnyMethod()
+            .AllowAnyHeader()
+            .SetPreflightMaxAge(TimeSpan.FromMinutes(10));
     }
 });
 

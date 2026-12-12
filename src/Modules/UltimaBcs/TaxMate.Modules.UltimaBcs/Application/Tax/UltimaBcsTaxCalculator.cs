@@ -528,6 +528,7 @@ public sealed class UltimaBcsTaxCalculator
     /// <summary>
     /// Закрытие ПФИ: расход = Notional×Coeff на Payment Date открытия;
     /// комиссия открытия — CommissionLegs с датой открытия (как у ЦБ).
+    /// Порядок: Buy/New → prior lot → любой Buy из §3.1 (в т.ч. Execution прошлого года).
     /// </summary>
     private static void ApplyDerivativeClose(
         UltimaBcsReportDocument document,
@@ -547,23 +548,7 @@ public sealed class UltimaBcsTaxCalculator
         var purchase = FindDerivativePurchase(document, op.TradeId);
         if (purchase?.Notional is not null)
         {
-            var coefficient = purchase.ValueCoefficient ?? 1m;
-            op.ExpenseAmountFx = purchase.Notional.Value * coefficient;
-            op.ExpenseDate = DateParsing.ParseRu(purchase.PaymentDate)
-                             ?? DateParsing.ParseRu(purchase.TradeDate);
-            op.ExpenseTradeIds = [op.TradeId];
-
-            var commission = purchase.Commission ?? 0m;
-            if (commission > 0 && op.ExpenseDate is not null)
-            {
-                op.CommissionFx = (op.CommissionFx ?? 0) + commission;
-                op.CommissionLegs.Add(new CommissionFxLeg
-                {
-                    AmountFx = commission,
-                    Date = op.ExpenseDate.Value
-                });
-            }
-
+            ApplyExpenseFromOtcTrade(op, purchase);
             return;
         }
 
@@ -575,45 +560,86 @@ public sealed class UltimaBcsTaxCalculator
             .OrderBy(x => x.PurchaseDate)
             .FirstOrDefault();
 
-        if (prior is null)
+        if (prior is not null)
         {
-            op.Status = OperationStatus.Warning;
-            op.StatusMessage = $"Не найдена покупка ПФИ в секции 3.1 / открытых позициях для {op.TradeId}";
-            issues.Add(op.StatusMessage);
+            op.ExpenseAmountFx = prior.UnitCostFx * prior.RemainingQty;
+            op.ExpenseDate = prior.PurchaseDate;
+            op.ExpenseTradeIds = [op.TradeId];
+
+            var priorCommission = prior.CommissionFxPerUnit * prior.RemainingQty;
+            if (priorCommission > 0)
+            {
+                op.CommissionFx = (op.CommissionFx ?? 0) + priorCommission;
+                op.CommissionLegs.Add(new CommissionFxLeg
+                {
+                    AmountFx = priorCommission,
+                    Date = prior.PurchaseDate
+                });
+            }
+
+            var existing = consumptions.FirstOrDefault(c => c.LotId == prior.LotId);
+            if (existing is null)
+                consumptions.Add(new LotConsumption { LotId = prior.LotId, QuantityConsumed = prior.RemainingQty });
+            else
+                existing.QuantityConsumed += prior.RemainingQty;
             return;
         }
 
-        op.ExpenseAmountFx = prior.UnitCostFx * prior.RemainingQty;
-        op.ExpenseDate = prior.PurchaseDate;
-        op.ExpenseTradeIds = [op.TradeId];
-
-        var priorCommission = prior.CommissionFxPerUnit * prior.RemainingQty;
-        if (priorCommission > 0)
+        // Fallback: в отчёте закрытия часто есть Buy+Execution с датой прошлого года и Notional.
+        var anyBuy = FindAnyDerivativeBuy(document, op.TradeId);
+        if (anyBuy?.Notional is not null)
         {
-            op.CommissionFx = (op.CommissionFx ?? 0) + priorCommission;
-            op.CommissionLegs.Add(new CommissionFxLeg
-            {
-                AmountFx = priorCommission,
-                Date = prior.PurchaseDate
-            });
+            ApplyExpenseFromOtcTrade(op, anyBuy);
+            return;
         }
 
-        var existing = consumptions.FirstOrDefault(c => c.LotId == prior.LotId);
-        if (existing is null)
-            consumptions.Add(new LotConsumption { LotId = prior.LotId, QuantityConsumed = prior.RemainingQty });
-        else
-            existing.QuantityConsumed += prior.RemainingQty;
+        op.Status = OperationStatus.Warning;
+        op.StatusMessage = $"Не найдена покупка ПФИ в секции 3.1 / открытых позициях для {op.TradeId}";
+        issues.Add(op.StatusMessage);
+    }
+
+    private static void ApplyExpenseFromOtcTrade(TaxOperation op, OtcTrade purchase)
+    {
+        var coefficient = purchase.ValueCoefficient ?? 1m;
+        op.ExpenseAmountFx = purchase.Notional!.Value * coefficient;
+        op.ExpenseDate = DateParsing.ParseRu(purchase.PaymentDate)
+                         ?? DateParsing.ParseRu(purchase.TradeDate);
+        op.ExpenseTradeIds = [op.TradeId!];
+
+        var commission = purchase.Commission ?? 0m;
+        if (commission > 0 && op.ExpenseDate is not null)
+        {
+            op.CommissionFx = (op.CommissionFx ?? 0) + commission;
+            op.CommissionLegs.Add(new CommissionFxLeg
+            {
+                AmountFx = commission,
+                Date = op.ExpenseDate.Value
+            });
+        }
     }
 
     private static OtcTrade? FindDerivativePurchase(UltimaBcsReportDocument document, string tradeId)
     {
-        // Только открытие (New). Execution / Early termination — это закрытие в 3.1,
-        // их Notional нельзя брать как покупку (иначе prior-комиссия не подтянется).
+        // Только открытие (New). Execution / Early termination — сначала ищем prior (комиссия),
+        // и только потом любой Buy (FindAnyDerivativeBuy).
         return document.Trades
             .Where(t => string.Equals(t.TradeId, tradeId, StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(t.BuySell, "Buy", StringComparison.OrdinalIgnoreCase) &&
                         (string.Equals(t.Kind, "New", StringComparison.OrdinalIgnoreCase) ||
                          string.IsNullOrWhiteSpace(t.Kind)))
+            .OrderBy(t => DateParsing.ParseRu(t.PaymentDate) ?? DateParsing.ParseRu(t.TradeDate) ?? DateOnly.MaxValue)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Любая Buy в §3.1 с Notional (включая Kind=Execution) — fallback, если нет New и prior.
+    /// </summary>
+    private static OtcTrade? FindAnyDerivativeBuy(UltimaBcsReportDocument document, string tradeId)
+    {
+        return document.Trades
+            .Where(t => string.Equals(t.TradeId, tradeId, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(t.BuySell, "Buy", StringComparison.OrdinalIgnoreCase) &&
+                        t.Notional is not null)
             .OrderBy(t => DateParsing.ParseRu(t.PaymentDate) ?? DateParsing.ParseRu(t.TradeDate) ?? DateOnly.MaxValue)
             .FirstOrDefault();
     }

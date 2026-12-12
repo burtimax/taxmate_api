@@ -275,6 +275,99 @@ public class UltimaBcsTaxCalculatorTests
     }
 
     [Fact]
+    public async Task Calculate_WhenDerivativeCloseWithBuyExecutionInReport_UsesNotionalTimesCoefficient()
+    {
+        // Переходящая позиция: в отчёте закрытия нет Buy/New и нет prior — только Buy+Execution с датой прошлого года.
+        var fx = new MapFx(new Dictionary<DateOnly, decimal>
+        {
+            [new DateOnly(2024, 12, 20)] = 100m,
+            [new DateOnly(2025, 12, 29)] = 77.6923m
+        });
+        const string tradeId = "F954364IB2024201200035";
+
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodFrom = "01.01.2025",
+            PeriodTo = "31.12.2025",
+            CashTransfers =
+            [
+                new CashTransfer
+                {
+                    Date = "29.12.2025",
+                    Type = "Credit",
+                    Amount = 10_150m,
+                    Currency = "USD",
+                    Details = $"Execution OTC Equity Derivative № {tradeId}"
+                }
+            ],
+            Trades =
+            [
+                new OtcTrade
+                {
+                    TradeId = tradeId,
+                    TradeDate = "20.12.2024",
+                    PaymentDate = "20.12.2024",
+                    BuySell = "Buy",
+                    Kind = "Execution",
+                    Notional = 10_150m,
+                    ValueCoefficient = 1m,
+                    Currency = "USD",
+                    Venue = "OTC"
+                }
+            ]
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.DerivativeClose).Subject;
+
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.ExpenseAmountFx.Should().Be(10_150m);
+        op.ExpenseDate.Should().Be(new DateOnly(2024, 12, 20));
+        op.ExpenseFxRate.Should().Be(100m);
+        op.ExpenseAmountRub.Should().Be(1_015_000m);
+        op.IncomeAmountRub.Should().Be(788_576.85m);
+        op.CommissionFx.Should().BeNull();
+        result.Issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Calculate_WhenOutstandingPriorYearPaymentDate_EmitsOpenPositionWithCostAndPaymentDate()
+    {
+        var fx = FixedRateService(90m);
+        const string tradeId = "F109007B2024041200022";
+
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodTo = "31.12.2024",
+            OutstandingOtcPositions =
+            [
+                new OutstandingOtcPosition
+                {
+                    TradeId = tradeId,
+                    TradeDate = "04.12.2024",
+                    PaymentDate = "04.12.2024",
+                    BuySell = "Buy",
+                    Notional = 230_000m,
+                    ValueCoefficient = 0.5m,
+                    Currency = "USD",
+                    Venue = "OTC"
+                }
+            ]
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx);
+
+        result.OpenPositions.Should().ContainSingle(p => p.AssetKind == "derivative");
+        var open = result.OpenPositions[0];
+        open.InstrumentKey.Should().Be(tradeId);
+        open.PurchaseCostFx.Should().Be(115_000m, "Value × ValueCoefficient");
+        open.PurchaseDate.Should().Be(new DateOnly(2024, 12, 4));
+        open.Currency.Should().Be("USD");
+        open.TaxCodeHint.Should().Be("1533");
+        open.QuantityRemaining.Should().Be(1m);
+    }
+
+    [Fact]
     public async Task Calculate_WhenOutstandingDerivativeOpenedThisYear_EmitsOpenPositionWithCommission()
     {
         var fx = FixedRateService(90m);

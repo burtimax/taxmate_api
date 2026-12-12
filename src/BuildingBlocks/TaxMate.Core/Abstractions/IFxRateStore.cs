@@ -28,5 +28,6 @@ public interface IFxRateStore
 
     Task<decimal?> GetNearestRateAsync(string currency, DateOnly date, int maxLookbackDays, CancellationToken ct = default);
 
+    /// <summary>Вставляет отсутствующие курсы; уже существующие даты не перезаписывает.</summary>
     Task UpsertAsync(IReadOnlyList<FxRateWrite> rates, CancellationToken ct = default);
 }
