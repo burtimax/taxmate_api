@@ -244,7 +244,7 @@ public class UltimaBcsReportServiceTests
         public Task ClearClientAsync(Guid clientId, CancellationToken ct = default)
             => Task.CompletedTask;
 
-        public Task UpdateSnapshotAsync(Guid reportId, TaxCalculationResult calculation, IReadOnlyList<ManualExpenseOverride> manualExpenses, string? sessionId, string? status = null, CancellationToken ct = default)
+        public Task UpdateSnapshotAsync(Guid reportId, TaxCalculationResult calculation, IReadOnlyList<ManualAdjustment> manualExpenses, string? sessionId, string? status = null, CancellationToken ct = default)
             => Task.CompletedTask;
     }
 

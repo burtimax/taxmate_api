@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+**/.idea/
+**/.vs/
+**/TestResults/
+**/*.user
+**/*.md
+.git
+.gitignore
+.dockerignore
+docker-compose.yaml
+docker-compose.yml
+config/
+tests/
+**/TaxMate.*.Tests/
+src/Modules/_Template/

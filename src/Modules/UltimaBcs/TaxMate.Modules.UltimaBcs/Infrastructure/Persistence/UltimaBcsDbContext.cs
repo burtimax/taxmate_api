@@ -53,7 +53,7 @@ public class UltimaBcsDbContext : DbContext
             e.HasKey(x => x.Id).HasName("pk_open_position_lots");
 
             e.Property(x => x.InstrumentKey).HasMaxLength(32).IsRequired();
-            e.Property(x => x.Ticker).HasMaxLength(128);
+            e.Property(x => x.Ticker).HasMaxLength(512);
             e.Property(x => x.AssetKind).HasMaxLength(32).IsRequired();
             e.Property(x => x.Currency).HasMaxLength(8).IsRequired();
             e.Property(x => x.TaxCodeHint).HasMaxLength(16);

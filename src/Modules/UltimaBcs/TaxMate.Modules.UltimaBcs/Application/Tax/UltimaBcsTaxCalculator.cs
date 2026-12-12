@@ -18,16 +18,19 @@ public sealed class UltimaBcsTaxCalculator
     public async Task<TaxCalculationResult> CalculateAsync(
         UltimaBcsReportDocument document,
         IFxRateService fx,
-        IReadOnlyList<ManualExpenseOverride>? manualExpenses = null,
+        IReadOnlyList<ManualAdjustment>? manualExpenses = null,
         IReadOnlyList<PriorSecurityLot>? priorLots = null,
         CancellationToken ct = default)
     {
         var ops = new List<TaxOperation>();
         var issues = new List<string>();
         var consumptions = new List<LotConsumption>();
-        var manualMap = (manualExpenses ?? [])
+        var adjustments = (manualExpenses ?? [])
             .Where(x => !string.IsNullOrWhiteSpace(x.OperationId))
-            .ToDictionary(x => x.OperationId, StringComparer.OrdinalIgnoreCase);
+            .ToList();
+        var manualMap = adjustments
+            .GroupBy(x => x.OperationId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last(), StringComparer.OrdinalIgnoreCase);
 
         BuildCashIncomeOperations(document, ops, issues);
         var openPositions = BuildSecuritySaleOperations(document, ops, issues, manualMap, priorLots, consumptions);
@@ -37,10 +40,19 @@ public sealed class UltimaBcsTaxCalculator
 
         openPositions.AddRange(BuildDerivativeOpenPositions(document, priorLots));
 
+        foreach (var adj in adjustments.Where(a => a.IsNew))
+        {
+            if (ops.Any(o => string.Equals(o.Id, adj.OperationId, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var created = CreateManualOperation(adj, issues);
+            if (created is not null)
+                ops.Add(created);
+        }
+
         foreach (var op in ops)
         {
             if (manualMap.TryGetValue(op.Id, out var manual))
-                ApplyManualExpense(op, manual);
+                ApplyManualAdjustment(op, manual);
         }
 
         var rateRequests = CollectRateRequests(ops, manualMap);
@@ -235,7 +247,7 @@ public sealed class UltimaBcsTaxCalculator
         UltimaBcsReportDocument document,
         List<TaxOperation> ops,
         List<string> issues,
-        Dictionary<string, ManualExpenseOverride> manualMap,
+        Dictionary<string, ManualAdjustment> manualMap,
         IReadOnlyList<PriorSecurityLot>? priorLots,
         List<LotConsumption> consumptions)
     {
@@ -327,7 +339,7 @@ public sealed class UltimaBcsTaxCalculator
                 commissionLegs.Add(new CommissionFxLeg { AmountFx = sellCommission, Date = paymentDate.Value });
 
             var needsManual = !matched || matchedQty < qty;
-            if (manualMap.ContainsKey(id))
+            if (HasExpenseOverride(manualMap.GetValueOrDefault(id)))
                 needsManual = false;
 
             var op = CreateOp(
@@ -362,7 +374,7 @@ public sealed class UltimaBcsTaxCalculator
                 op.StatusMessage = null;
             }
 
-            if (needsManual && !manualMap.ContainsKey(id))
+            if (needsManual && !HasExpenseOverride(manualMap.GetValueOrDefault(id)))
             {
                 op.Status = OperationStatus.NeedsManualExpense;
                 op.StatusMessage = matchedQty > 0
@@ -399,13 +411,15 @@ public sealed class UltimaBcsTaxCalculator
 
     private static IEnumerable<(string Currency, DateOnly Date)> CollectRateRequests(
         List<TaxOperation> ops,
-        Dictionary<string, ManualExpenseOverride> manualMap)
+        Dictionary<string, ManualAdjustment> manualMap)
     {
         foreach (var op in ops)
         {
             yield return (op.Currency, op.IncomeDate);
             if (op.ExpenseDate is not null)
                 yield return (op.Currency, op.ExpenseDate.Value);
+            if (op.CommissionDate is not null)
+                yield return (op.Currency, op.CommissionDate.Value);
 
             foreach (var leg in op.CommissionLegs)
                 yield return (op.Currency, leg.Date);
@@ -413,9 +427,13 @@ public sealed class UltimaBcsTaxCalculator
 
         foreach (var m in manualMap.Values)
         {
-            if (m.PurchaseDate is null) continue;
             var cur = string.IsNullOrWhiteSpace(m.Currency) ? "USD" : m.Currency!;
-            yield return (cur, m.PurchaseDate.Value);
+            if (m.IncomeDate is not null)
+                yield return (cur, m.IncomeDate.Value);
+            if (m.ExpenseDate is not null)
+                yield return (cur, m.ExpenseDate.Value);
+            if (m.CommissionDate is not null)
+                yield return (cur, m.CommissionDate.Value);
         }
     }
 
@@ -426,7 +444,7 @@ public sealed class UltimaBcsTaxCalculator
     {
         foreach (var op in ops)
         {
-            var incomeRate = fx.GetRate(op.Currency, op.IncomeDate);
+            var incomeRate = op.IncomeFxRate ?? fx.GetRate(op.Currency, op.IncomeDate);
             if (incomeRate is null)
             {
                 op.Status = op.Status == OperationStatus.NeedsManualExpense ? op.Status : OperationStatus.Warning;
@@ -490,10 +508,17 @@ public sealed class UltimaBcsTaxCalculator
         if (op.CommissionLegs.Count > 0)
         {
             decimal sum = 0;
+            decimal? singleRate = null;
+            DateOnly? singleDate = null;
+            var distinctDates = new HashSet<DateOnly>();
+
             foreach (var leg in op.CommissionLegs)
             {
                 if (leg.AmountFx <= 0) continue;
-                var rate = fx.GetRate(op.Currency, leg.Date) ?? (leg.Date == op.IncomeDate ? incomeRate : null);
+                distinctDates.Add(leg.Date);
+                var rate = op.CommissionFxRate
+                           ?? fx.GetRate(op.Currency, leg.Date)
+                           ?? (leg.Date == op.IncomeDate ? incomeRate : null);
                 if (rate is null)
                 {
                     op.Status = OperationStatus.Warning;
@@ -504,15 +529,35 @@ public sealed class UltimaBcsTaxCalculator
                     continue;
                 }
 
+                singleRate = rate;
+                singleDate ??= leg.Date;
                 sum += Round2(leg.AmountFx * rate.Value);
             }
 
             op.CommissionAmountRub = Round2(sum);
+            if (distinctDates.Count == 1)
+            {
+                op.CommissionDate = distinctDates.First();
+                op.CommissionFxRate = singleRate;
+            }
+            else if (distinctDates.Count > 1)
+            {
+                op.CommissionDate = singleDate;
+                if (op.CommissionFx is > 0)
+                    op.CommissionFxRate = Round8(op.CommissionAmountRub / op.CommissionFx.Value);
+            }
+
             return;
         }
 
         if (op.CommissionFx is not null)
-            op.CommissionAmountRub = Round2(op.CommissionFx.Value * incomeRate);
+        {
+            var commissionDate = op.CommissionDate ?? op.IncomeDate;
+            var rate = op.CommissionFxRate ?? fx.GetRate(op.Currency, commissionDate) ?? incomeRate;
+            op.CommissionDate = commissionDate;
+            op.CommissionFxRate = rate;
+            op.CommissionAmountRub = Round2(op.CommissionFx.Value * rate);
+        }
     }
 
     private static void AttachPurchaseFxHints(List<TaxOperation> ops, IFxRateService fx)
@@ -700,21 +745,130 @@ public sealed class UltimaBcsTaxCalculator
         return open;
     }
 
-    private static void ApplyManualExpense(TaxOperation op, ManualExpenseOverride manual)
-    {
-        if (manual.ExpenseAmountFx is null || manual.PurchaseDate is null)
-            return;
+    private static bool HasExpenseOverride(ManualAdjustment? manual)
+        => manual is not null && manual.ExpenseAmountFx is not null && manual.ExpenseDate is not null;
 
-        op.ExpenseAmountFx = manual.ExpenseAmountFx;
-        op.ExpenseDate = manual.PurchaseDate;
+    private static void ApplyManualAdjustment(TaxOperation op, ManualAdjustment manual)
+    {
         if (!string.IsNullOrWhiteSpace(manual.Currency))
             op.Currency = manual.Currency!;
-        if (manual.FxRateOverride is not null)
-            op.ExpenseFxRate = manual.FxRateOverride;
-        op.ExpenseIsManual = true;
-        op.Status = OperationStatus.Ok;
-        op.StatusMessage = string.IsNullOrWhiteSpace(manual.Note) ? "Расход указан вручную" : manual.Note;
+
+        if (manual.IncomeAmountFx is not null)
+        {
+            op.IncomeAmountFx = manual.IncomeAmountFx.Value;
+            op.IncomeIsManual = true;
+        }
+
+        if (manual.IncomeDate is not null)
+        {
+            op.IncomeDate = manual.IncomeDate.Value;
+            op.IncomeIsManual = true;
+        }
+
+        if (manual.IncomeFxRateOverride is not null)
+        {
+            op.IncomeFxRate = manual.IncomeFxRateOverride;
+            op.IncomeIsManual = true;
+        }
+
+        if (HasExpenseOverride(manual))
+        {
+            op.ExpenseAmountFx = manual.ExpenseAmountFx;
+            op.ExpenseDate = manual.ExpenseDate;
+            if (manual.ExpenseFxRateOverride is not null)
+                op.ExpenseFxRate = manual.ExpenseFxRateOverride;
+            op.ExpenseIsManual = true;
+            op.Status = OperationStatus.Ok;
+        }
+
+        if (manual.CommissionFx is not null)
+        {
+            op.CommissionFx = manual.CommissionFx;
+            op.CommissionDate = manual.CommissionDate ?? op.ExpenseDate ?? op.IncomeDate;
+            op.CommissionLegs =
+            [
+                new CommissionFxLeg
+                {
+                    AmountFx = manual.CommissionFx.Value,
+                    Date = op.CommissionDate!.Value
+                }
+            ];
+            if (manual.CommissionFxRateOverride is not null)
+                op.CommissionFxRate = manual.CommissionFxRateOverride;
+            op.CommissionIsManual = true;
+        }
+        else if (manual.CommissionDate is not null || manual.CommissionFxRateOverride is not null)
+        {
+            if (manual.CommissionDate is not null)
+                op.CommissionDate = manual.CommissionDate;
+            if (manual.CommissionFxRateOverride is not null)
+                op.CommissionFxRate = manual.CommissionFxRateOverride;
+            op.CommissionIsManual = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(manual.Note))
+            op.StatusMessage = manual.Note;
+        else if (op.ExpenseIsManual && string.IsNullOrWhiteSpace(op.StatusMessage))
+            op.StatusMessage = "Расход указан вручную";
+        else if (op.IncomeIsManual || op.CommissionIsManual)
+            op.StatusMessage ??= "Изменено вручную";
     }
+
+    private static TaxOperation? CreateManualOperation(ManualAdjustment manual, List<string> issues)
+    {
+        if (manual.IncomeDate is null || manual.IncomeAmountFx is null)
+        {
+            issues.Add($"Ручная операция {manual.OperationId}: нужны дата и сумма дохода");
+            return null;
+        }
+
+        var currency = string.IsNullOrWhiteSpace(manual.Currency) ? "USD" : manual.Currency!;
+        var kind = ResolveManualKind(manual.Kind, manual.IncomeCode);
+        var code = string.IsNullOrWhiteSpace(manual.IncomeCode)
+            ? DefaultIncomeCode(kind)
+            : manual.IncomeCode!;
+        var description = string.IsNullOrWhiteSpace(manual.Description)
+            ? (string.IsNullOrWhiteSpace(manual.Note) ? "Добавлено вручную" : manual.Note!)
+            : manual.Description!;
+
+        var op = CreateOp(
+            id: manual.OperationId,
+            kind: kind,
+            code: code,
+            date: manual.IncomeDate.Value,
+            currency: currency,
+            description: description,
+            incomeFx: manual.IncomeAmountFx.Value);
+
+        op.IsManualOperation = true;
+        op.IncomeIsManual = true;
+        return op;
+    }
+
+    private static IncomeKind ResolveManualKind(string? kind, string? incomeCode)
+    {
+        if (!string.IsNullOrWhiteSpace(kind) &&
+            Enum.TryParse<IncomeKind>(kind, ignoreCase: true, out var parsed))
+            return parsed;
+
+        return (incomeCode ?? "").Trim() switch
+        {
+            "1010" => IncomeKind.Dividend,
+            "1533" => IncomeKind.DerivativeClose,
+            "1531" => IncomeKind.SecuritySale,
+            "1530" => IncomeKind.SecuritySale,
+            _ => IncomeKind.SecuritySale
+        };
+    }
+
+    private static string DefaultIncomeCode(IncomeKind kind) => kind switch
+    {
+        IncomeKind.Dividend => "1010",
+        IncomeKind.DerivativeClose or IncomeKind.Fixing => "1533",
+        IncomeKind.SecuritySale => "1530",
+        IncomeKind.Coupon or IncomeKind.BrokerFee => "1530",
+        _ => "1530"
+    };
 
     private static List<TaxCodeSummary> BuildCodeSummaries(List<TaxOperation> ops)
     {

@@ -130,8 +130,8 @@ namespace TaxMate.Modules.UltimaBcs.Infrastructure.Persistence.Migrations
                         .HasComment("Подсказка кода дохода 1530/1531.");
 
                     b.Property<string>("Ticker")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
                         .HasColumnName("ticker")
                         .HasComment("Тикер / эмитент.");
 

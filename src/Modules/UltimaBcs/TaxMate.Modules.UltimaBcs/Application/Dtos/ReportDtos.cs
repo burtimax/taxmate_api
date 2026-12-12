@@ -21,6 +21,7 @@ public sealed class ParseReportResponse
     public List<OpenPositionDto> OpenPositions { get; set; } = [];
     public List<string> Issues { get; set; } = [];
     public int NeedsManualExpenseCount { get; set; }
+    public List<ManualAdjustmentDto> ManualAdjustments { get; set; } = [];
     public ReportConflictDto? Conflict { get; set; }
 }
 
@@ -80,6 +81,8 @@ public sealed class TaxOperationDto
     public decimal? IncomeFxRate { get; set; }
     public decimal? ExpenseFxRate { get; set; }
     public string? ExpenseDate { get; set; }
+    public string? CommissionDate { get; set; }
+    public decimal? CommissionFxRate { get; set; }
     public decimal IncomeAmountRub { get; set; }
     public decimal ExpenseAmountRub { get; set; }
     public decimal CommissionAmountRub { get; set; }
@@ -87,7 +90,10 @@ public sealed class TaxOperationDto
     public decimal FinancialResultRub { get; set; }
     public string Status { get; set; } = "";
     public string? StatusMessage { get; set; }
+    public bool IncomeIsManual { get; set; }
     public bool ExpenseIsManual { get; set; }
+    public bool CommissionIsManual { get; set; }
+    public bool IsManualOperation { get; set; }
 }
 
 public sealed class TaxCodeSummaryDto
@@ -119,14 +125,26 @@ public sealed class DeclarationGroupDto
 public sealed class RecalculateRequest
 {
     public string SessionId { get; set; } = "";
-    public List<ManualExpenseDto> ManualExpenses { get; set; } = [];
+    /// <summary>Предпочтительно. Старое имя ManualExpenses тоже принимается через тот же тип.</summary>
+    public List<ManualAdjustmentDto> ManualAdjustments { get; set; } = [];
+    /// <summary>Обратная совместимость клиента: то же, что ManualAdjustments.</summary>
+    public List<ManualAdjustmentDto> ManualExpenses
+    {
+        get => ManualAdjustments;
+        set => ManualAdjustments = value ?? [];
+    }
 }
 
 public sealed class ExportRequest
 {
     public string SessionId { get; set; } = "";
     public string? Inn { get; set; }
-    public List<ManualExpenseDto> ManualExpenses { get; set; } = [];
+    public List<ManualAdjustmentDto> ManualAdjustments { get; set; } = [];
+    public List<ManualAdjustmentDto> ManualExpenses
+    {
+        get => ManualAdjustments;
+        set => ManualAdjustments = value ?? [];
+    }
 }
 
 public sealed class ExportDeclarationRequest
@@ -138,17 +156,49 @@ public sealed class ExportDeclarationRequest
     public string? Patronymic { get; set; }
     public string? Oktmo { get; set; }
     public string? InspectionNumber { get; set; }
-    public List<ManualExpenseDto> ManualExpenses { get; set; } = [];
+    public List<ManualAdjustmentDto> ManualAdjustments { get; set; } = [];
+    public List<ManualAdjustmentDto> ManualExpenses
+    {
+        get => ManualAdjustments;
+        set => ManualAdjustments = value ?? [];
+    }
 }
 
-public sealed class ManualExpenseDto
+public sealed class ManualAdjustmentDto
 {
     public string OperationId { get; set; } = "";
-    public string? PurchaseDate { get; set; }
-    public decimal? ExpenseAmountFx { get; set; }
+    public bool IsNew { get; set; }
+    public string? Kind { get; set; }
+    public string? IncomeCode { get; set; }
+    public string? Description { get; set; }
     public string? Currency { get; set; }
-    public decimal? FxRateOverride { get; set; }
     public string? Note { get; set; }
+
+    public string? IncomeDate { get; set; }
+    public decimal? IncomeAmountFx { get; set; }
+    public decimal? IncomeFxRateOverride { get; set; }
+
+    public string? ExpenseDate { get; set; }
+    public decimal? ExpenseAmountFx { get; set; }
+    public decimal? ExpenseFxRateOverride { get; set; }
+
+    /// <summary>Alias старого ManualExpense.PurchaseDate.</summary>
+    public string? PurchaseDate
+    {
+        get => ExpenseDate;
+        set => ExpenseDate ??= value;
+    }
+
+    /// <summary>Alias старого ManualExpense.FxRateOverride.</summary>
+    public decimal? FxRateOverride
+    {
+        get => ExpenseFxRateOverride;
+        set => ExpenseFxRateOverride ??= value;
+    }
+
+    public string? CommissionDate { get; set; }
+    public decimal? CommissionFx { get; set; }
+    public decimal? CommissionFxRateOverride { get; set; }
 }
 
 public static class ReportDtoMapper
@@ -215,7 +265,8 @@ public static class ReportDtoMapper
                 TaxCodeHint = o.TaxCodeHint
             }).ToList(),
             Issues = c.Issues,
-            NeedsManualExpenseCount = c.NeedsManualExpenseCount
+            NeedsManualExpenseCount = c.NeedsManualExpenseCount,
+            ManualAdjustments = session.ManualExpenses.Select(MapAdjustment).ToList()
         };
     }
 
@@ -232,16 +283,46 @@ public static class ReportDtoMapper
         }
     };
 
-    public static List<ManualExpenseOverride> ToOverrides(IEnumerable<ManualExpenseDto> dtos)
-        => dtos.Select(d => new ManualExpenseOverride
+    public static List<ManualAdjustment> ToOverrides(IEnumerable<ManualAdjustmentDto> dtos)
+        => dtos.Select(d => new ManualAdjustment
         {
             OperationId = d.OperationId,
-            PurchaseDate = DateParsing.ParseRu(d.PurchaseDate),
-            ExpenseAmountFx = d.ExpenseAmountFx,
+            IsNew = d.IsNew,
+            Kind = d.Kind,
+            IncomeCode = d.IncomeCode,
+            Description = d.Description,
             Currency = d.Currency,
-            FxRateOverride = d.FxRateOverride,
-            Note = d.Note
+            Note = d.Note,
+            IncomeDate = DateParsing.ParseRu(d.IncomeDate),
+            IncomeAmountFx = d.IncomeAmountFx,
+            IncomeFxRateOverride = d.IncomeFxRateOverride,
+            ExpenseDate = DateParsing.ParseRu(d.ExpenseDate ?? d.PurchaseDate),
+            ExpenseAmountFx = d.ExpenseAmountFx,
+            ExpenseFxRateOverride = d.ExpenseFxRateOverride ?? d.FxRateOverride,
+            CommissionDate = DateParsing.ParseRu(d.CommissionDate),
+            CommissionFx = d.CommissionFx,
+            CommissionFxRateOverride = d.CommissionFxRateOverride
         }).ToList();
+
+    private static ManualAdjustmentDto MapAdjustment(ManualAdjustment a) => new()
+    {
+        OperationId = a.OperationId,
+        IsNew = a.IsNew,
+        Kind = a.Kind,
+        IncomeCode = a.IncomeCode,
+        Description = a.Description,
+        Currency = a.Currency,
+        Note = a.Note,
+        IncomeDate = a.IncomeDate is null ? null : DateParsing.FormatRu(a.IncomeDate.Value),
+        IncomeAmountFx = a.IncomeAmountFx,
+        IncomeFxRateOverride = a.IncomeFxRateOverride,
+        ExpenseDate = a.ExpenseDate is null ? null : DateParsing.FormatRu(a.ExpenseDate.Value),
+        ExpenseAmountFx = a.ExpenseAmountFx,
+        ExpenseFxRateOverride = a.ExpenseFxRateOverride,
+        CommissionDate = a.CommissionDate is null ? null : DateParsing.FormatRu(a.CommissionDate.Value),
+        CommissionFx = a.CommissionFx,
+        CommissionFxRateOverride = a.CommissionFxRateOverride
+    };
 
     private static TaxOperationDto MapOp(TaxOperation o) => new()
     {
@@ -268,6 +349,8 @@ public static class ReportDtoMapper
         IncomeFxRate = o.IncomeFxRate,
         ExpenseFxRate = o.ExpenseFxRate,
         ExpenseDate = o.ExpenseDate is null ? null : DateParsing.FormatRu(o.ExpenseDate.Value),
+        CommissionDate = o.CommissionDate is null ? null : DateParsing.FormatRu(o.CommissionDate.Value),
+        CommissionFxRate = o.CommissionFxRate,
         IncomeAmountRub = o.IncomeAmountRub,
         ExpenseAmountRub = o.ExpenseAmountRub,
         CommissionAmountRub = o.CommissionAmountRub,
@@ -275,6 +358,9 @@ public static class ReportDtoMapper
         FinancialResultRub = o.FinancialResultRub,
         Status = o.Status.ToString(),
         StatusMessage = o.StatusMessage,
-        ExpenseIsManual = o.ExpenseIsManual
+        IncomeIsManual = o.IncomeIsManual,
+        ExpenseIsManual = o.ExpenseIsManual,
+        CommissionIsManual = o.CommissionIsManual,
+        IsManualOperation = o.IsManualOperation
     };
 }

@@ -1,0 +1,26 @@
+services:
+  taxmate_api_prod:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: taxmate_api_prod_cnt
+    restart: unless-stopped
+    hostname: taxmate_api_prod_host
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8080
+    logging:
+      options:
+        max-size: "200k"
+        max-file: "10"
+    volumes:
+      - ./config/appsettings.json:/app/appsettings.json
+    ports:
+      - 127.0.0.1:28000:8080
+    networks:
+      - postgres
+
+networks:
+  postgres:
+    external: true
+    name: postgres

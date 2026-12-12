@@ -19,14 +19,47 @@ public enum IncomeKind
     BrokerFee
 }
 
-public sealed class ManualExpenseOverride
+/// <summary>
+/// Ручная правка / новая операция. Старые ManualExpense JSON
+/// (OperationId + PurchaseDate + ExpenseAmountFx) десериализуются сюда же.
+/// </summary>
+public sealed class ManualAdjustment
 {
     public string OperationId { get; set; } = "";
-    public DateOnly? PurchaseDate { get; set; }
-    public decimal? ExpenseAmountFx { get; set; }
+    public bool IsNew { get; set; }
+
+    public string? Kind { get; set; }
+    public string? IncomeCode { get; set; }
+    public string? Description { get; set; }
     public string? Currency { get; set; }
-    public decimal? FxRateOverride { get; set; }
     public string? Note { get; set; }
+
+    public DateOnly? IncomeDate { get; set; }
+    public decimal? IncomeAmountFx { get; set; }
+    public decimal? IncomeFxRateOverride { get; set; }
+
+    /// <summary>Дата расхода (ранее PurchaseDate в ManualExpense).</summary>
+    public DateOnly? ExpenseDate { get; set; }
+    public decimal? ExpenseAmountFx { get; set; }
+    public decimal? ExpenseFxRateOverride { get; set; }
+
+    /// <summary>Alias для обратной совместимости JSON: PurchaseDate → ExpenseDate.</summary>
+    public DateOnly? PurchaseDate
+    {
+        get => ExpenseDate;
+        set => ExpenseDate ??= value;
+    }
+
+    /// <summary>Alias: FxRateOverride → ExpenseFxRateOverride.</summary>
+    public decimal? FxRateOverride
+    {
+        get => ExpenseFxRateOverride;
+        set => ExpenseFxRateOverride ??= value;
+    }
+
+    public DateOnly? CommissionDate { get; set; }
+    public decimal? CommissionFx { get; set; }
+    public decimal? CommissionFxRateOverride { get; set; }
 }
 
 /// <summary>Часть комиссии в валюте на конкретную дату курса ЦБ.</summary>
@@ -69,6 +102,8 @@ public sealed class TaxOperation
     public decimal? IncomeFxRate { get; set; }
     public decimal? ExpenseFxRate { get; set; }
     public DateOnly? ExpenseDate { get; set; }
+    public DateOnly? CommissionDate { get; set; }
+    public decimal? CommissionFxRate { get; set; }
 
     public decimal IncomeAmountRub { get; set; }
     public decimal ExpenseAmountRub { get; set; }
@@ -78,7 +113,10 @@ public sealed class TaxOperation
 
     public OperationStatus Status { get; set; } = OperationStatus.Ok;
     public string? StatusMessage { get; set; }
+    public bool IncomeIsManual { get; set; }
     public bool ExpenseIsManual { get; set; }
+    public bool CommissionIsManual { get; set; }
+    public bool IsManualOperation { get; set; }
 }
 
 public sealed class TaxCodeSummary
@@ -125,4 +163,3 @@ public sealed class TaxCalculationResult
     public List<string> Issues { get; set; } = [];
     public int NeedsManualExpenseCount => Operations.Count(o => o.Status == OperationStatus.NeedsManualExpense);
 }
-

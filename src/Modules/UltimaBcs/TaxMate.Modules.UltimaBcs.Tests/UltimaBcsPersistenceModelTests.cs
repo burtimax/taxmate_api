@@ -24,7 +24,8 @@ public class UltimaBcsPersistenceModelTests
         db.Database.GetMigrations().Should().Equal(
             "20261207220000_InitUltimaBcs",
             "20261207231000_NullableTaxReportClientId",
-            "20261207232000_OpenLotsBelongToTaxReport");
+            "20261207232000_OpenLotsBelongToTaxReport",
+            "20261212090440_WidenOpenLotTicker");
     }
 
     [Fact]

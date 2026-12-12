@@ -33,7 +33,7 @@ public sealed class TaxReportSnapshot
     public TaxReportSummary Summary { get; set; } = new();
     public UltimaBcsReportDocument? Document { get; set; }
     public TaxCalculationResult? Calculation { get; set; }
-    public List<ManualExpenseOverride> ManualExpenses { get; set; } = [];
+    public List<ManualAdjustment> ManualExpenses { get; set; } = [];
 }
 
 public sealed class TaxReportSaveRequest
@@ -50,7 +50,7 @@ public sealed class TaxReportSaveRequest
     public string Status { get; set; } = "Draft";
     public UltimaBcsReportDocument Document { get; set; } = new();
     public TaxCalculationResult Calculation { get; set; } = new();
-    public IReadOnlyList<ManualExpenseOverride> ManualExpenses { get; set; } = [];
+    public IReadOnlyList<ManualAdjustment> ManualExpenses { get; set; } = [];
     public bool OverwriteExisting { get; set; }
 }
 
@@ -73,7 +73,7 @@ public interface ITaxReportStore
     Task UpdateSnapshotAsync(
         Guid reportId,
         TaxCalculationResult calculation,
-        IReadOnlyList<ManualExpenseOverride> manualExpenses,
+        IReadOnlyList<ManualAdjustment> manualExpenses,
         string? sessionId,
         string? status = null,
         CancellationToken ct = default);

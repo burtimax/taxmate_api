@@ -260,7 +260,7 @@ public sealed class UltimaBcsReportService
 
     public async Task<Result<ReportSession>> RecalculateAsync(
         string sessionId,
-        IReadOnlyList<ManualExpenseOverride> manualExpenses,
+        IReadOnlyList<ManualAdjustment> manualExpenses,
         CancellationToken ct = default)
     {
         var session = _sessions.Get(sessionId);
@@ -291,7 +291,7 @@ public sealed class UltimaBcsReportService
 
     public async Task<Result<DeclarationExportResult>> ExportExcelAsync(
         string sessionId,
-        IReadOnlyList<ManualExpenseOverride>? manualExpenses,
+        IReadOnlyList<ManualAdjustment>? manualExpenses,
         string? inn,
         CancellationToken ct = default)
     {
@@ -316,7 +316,7 @@ public sealed class UltimaBcsReportService
 
     public async Task<Result<DeclarationExportResult>> ExportDeclarationAsync(
         string sessionId,
-        IReadOnlyList<ManualExpenseOverride>? manualExpenses,
+        IReadOnlyList<ManualAdjustment>? manualExpenses,
         DeclarationExportOptions options,
         CancellationToken ct = default)
     {
@@ -345,7 +345,7 @@ public sealed class UltimaBcsReportService
 
     private async Task<Result<ReportSession>> EnsureSessionReadyAsync(
         string sessionId,
-        IReadOnlyList<ManualExpenseOverride>? manualExpenses,
+        IReadOnlyList<ManualAdjustment>? manualExpenses,
         CancellationToken ct)
     {
         var session = _sessions.Get(sessionId);

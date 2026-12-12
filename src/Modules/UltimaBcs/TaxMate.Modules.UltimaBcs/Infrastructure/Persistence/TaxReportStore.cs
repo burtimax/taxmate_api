@@ -172,7 +172,7 @@ public sealed class TaxReportStore : ITaxReportStore
     public async Task UpdateSnapshotAsync(
         Guid reportId,
         TaxCalculationResult calculation,
-        IReadOnlyList<ManualExpenseOverride> manualExpenses,
+        IReadOnlyList<ManualAdjustment> manualExpenses,
         string? sessionId,
         string? status = null,
         CancellationToken ct = default)
@@ -222,7 +222,7 @@ public sealed class TaxReportStore : ITaxReportStore
             Summary = MapSummary(e),
             Document = Deserialize<UltimaBcsReportDocument>(e.DocumentJson),
             Calculation = Deserialize<TaxCalculationResult>(e.CalculationJson),
-            ManualExpenses = Deserialize<List<ManualExpenseOverride>>(e.ManualExpensesJson) ?? []
+            ManualExpenses = Deserialize<List<ManualAdjustment>>(e.ManualExpensesJson) ?? []
         };
     }
 

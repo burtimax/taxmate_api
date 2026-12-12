@@ -12,7 +12,7 @@ public sealed class ReportSession
     public Guid? ClientId { get; set; }
     public UltimaBcsReportDocument Document { get; set; } = new();
     public TaxCalculationResult Calculation { get; set; } = new();
-    public List<ManualExpenseOverride> ManualExpenses { get; set; } = [];
+    public List<ManualAdjustment> ManualExpenses { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

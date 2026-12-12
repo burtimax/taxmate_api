@@ -202,10 +202,149 @@ public class UltimaBcsTaxCalculatorTests
         op.CommissionFx.Should().Be(205m);
         op.CommissionLegs.Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new CommissionFxLeg { AmountFx = 205m, Date = new DateOnly(2025, 3, 18) });
+        op.CommissionDate.Should().Be(new DateOnly(2025, 3, 18));
+        op.CommissionFxRate.Should().Be(80m);
         op.ExpenseAmountRub.Should().Be(410_000m * 80m);
         op.CommissionAmountRub.Should().Be(205m * 80m);
         op.IncomeAmountRub.Should().Be(410_000m * 100m);
         op.FinancialResultRub.Should().Be((410_000m * 100m) - (410_000m * 80m) - (205m * 80m));
+    }
+
+    [Fact]
+    public async Task Calculate_WhenManualExpenseLegacyFields_AppliesExpense()
+    {
+        var fx = FixedRateService(90m);
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "10.06.2025",
+                    PaymentDate = "11.06.2025",
+                    OperationType = "Sell",
+                    Isin = "US0378331005",
+                    Quantity = 1m,
+                    Amount = 200m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var adjustments = new List<ManualAdjustment>
+        {
+            new()
+            {
+                OperationId = "sell-0-US0378331005-20250611",
+                PurchaseDate = new DateOnly(2024, 1, 15),
+                ExpenseAmountFx = 100m,
+                Note = "legacy"
+            }
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx, adjustments);
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.ExpenseIsManual.Should().BeTrue();
+        op.ExpenseAmountFx.Should().Be(100m);
+        op.ExpenseDate.Should().Be(new DateOnly(2024, 1, 15));
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.StatusMessage.Should().Be("legacy");
+    }
+
+    [Fact]
+    public async Task Calculate_WhenManualIncomeAndCommission_OverridesFields()
+    {
+        var fx = FixedRateService(100m);
+        const string tradeId = "FMANUAL2025";
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodTo = "31.12.2025",
+            CashTransfers =
+            [
+                new CashTransfer
+                {
+                    Date = "01.03.2025",
+                    Type = "Credit",
+                    Amount = 10_000m,
+                    Currency = "USD",
+                    Details = $"Execution OTC Equity Derivative № {tradeId}"
+                }
+            ],
+            Trades =
+            [
+                new OtcTrade
+                {
+                    TradeId = tradeId,
+                    TradeDate = "01.01.2025",
+                    PaymentDate = "02.01.2025",
+                    BuySell = "Buy",
+                    Kind = "New",
+                    Notional = 8_000m,
+                    ValueCoefficient = 1m,
+                    Currency = "USD"
+                }
+            ]
+        };
+
+        var opId = "deriv-close-0-" + tradeId;
+        var adjustments = new List<ManualAdjustment>
+        {
+            new()
+            {
+                OperationId = opId,
+                IncomeAmountFx = 12_000m,
+                IncomeDate = new DateOnly(2025, 3, 2),
+                CommissionFx = 50m,
+                CommissionDate = new DateOnly(2025, 1, 2)
+            }
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx, adjustments);
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.DerivativeClose).Subject;
+        op.IncomeIsManual.Should().BeTrue();
+        op.IncomeAmountFx.Should().Be(12_000m);
+        op.IncomeDate.Should().Be(new DateOnly(2025, 3, 2));
+        op.CommissionIsManual.Should().BeTrue();
+        op.CommissionFx.Should().Be(50m);
+        op.CommissionDate.Should().Be(new DateOnly(2025, 1, 2));
+        op.CommissionAmountRub.Should().Be(5_000m);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenManualNewOperation_AppearsInSummary()
+    {
+        var fx = FixedRateService(80m);
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodFrom = "01.01.2025",
+            PeriodTo = "31.12.2025"
+        };
+
+        var adjustments = new List<ManualAdjustment>
+        {
+            new()
+            {
+                OperationId = "manual-abc123",
+                IsNew = true,
+                Kind = "Dividend",
+                IncomeCode = "1010",
+                IncomeDate = new DateOnly(2025, 5, 10),
+                IncomeAmountFx = 1_000m,
+                Currency = "USD",
+                Description = "Вне отчёта"
+            }
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx, adjustments);
+        var op = result.Operations.Should().ContainSingle().Subject;
+        op.IsManualOperation.Should().BeTrue();
+        op.IncomeIsManual.Should().BeTrue();
+        op.IncomeCode.Should().Be("1010");
+        op.IncomeAmountRub.Should().Be(80_000m);
+        result.CodeSummaries.Should().ContainSingle(s => s.IncomeCode == "1010")
+            .Which.IncomeRub.Should().Be(80_000m);
     }
 
     [Fact]
