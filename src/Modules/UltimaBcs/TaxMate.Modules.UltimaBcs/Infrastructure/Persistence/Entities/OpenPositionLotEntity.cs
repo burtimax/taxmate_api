@@ -14,6 +14,9 @@ public class OpenPositionLotEntity : ModuleBaseEntity
     [Comment("ISIN / ключ инструмента.")]
     public string InstrumentKey { get; set; } = "";
 
+    [Comment("Trade ID покупки / открытия позиции.")]
+    public string? TradeId { get; set; }
+
     [Comment("Тикер / эмитент.")]
     public string? Ticker { get; set; }
 

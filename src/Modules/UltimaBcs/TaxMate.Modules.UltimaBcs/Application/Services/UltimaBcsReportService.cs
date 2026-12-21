@@ -127,10 +127,7 @@ public sealed class UltimaBcsReportService
             {
                 var instrumentKeys = CollectPriorInstrumentKeys(document);
                 var priorRecords = await _openLots.GetOpenLotsAsync(client.Id, instrumentKeys, ct);
-                priorLots = priorRecords
-                    .Where(x => x.OriginTaxYear < taxYear)
-                    .Select(ToPriorLot)
-                    .ToList();
+                priorLots = await MapPriorLotsAsync(priorRecords, taxYear, ct);
             }
 
             var calculation = await _calculator.CalculateAsync(document, _fx, null, priorLots, ct);
@@ -412,6 +409,7 @@ public sealed class UltimaBcsReportService
         var writes = calculation.OpenPositions.Select(x => new OpenPositionLotWrite
         {
             InstrumentKey = x.InstrumentKey,
+            TradeId = x.TradeId,
             Ticker = x.Ticker,
             AssetKind = x.AssetKind,
             QuantityRemaining = x.QuantityRemaining,
@@ -439,10 +437,62 @@ public sealed class UltimaBcsReportService
         var instrumentKeys = CollectPriorInstrumentKeys(session.Document);
         var taxYear = session.Calculation.TaxYear;
         var records = await _openLots.GetOpenLotsAsync(clientId, instrumentKeys, ct);
-        return records
-            .Where(x => x.OriginTaxYear < taxYear)
-            .Select(ToPriorLot)
+        return await MapPriorLotsAsync(records, taxYear, ct);
+    }
+
+    private async Task<List<PriorSecurityLot>> MapPriorLotsAsync(
+        IReadOnlyList<OpenPositionLotRecord> records,
+        int taxYear,
+        CancellationToken ct)
+    {
+        var lots = new List<PriorSecurityLot>();
+        var sourceDocuments = new Dictionary<Guid, UltimaBcsReportDocument?>();
+
+        foreach (var record in records.Where(x => x.OriginTaxYear < taxYear))
+        {
+            var lot = ToPriorLot(record);
+            if (string.IsNullOrWhiteSpace(lot.TradeId))
+                lot.TradeId = await RecoverLotTradeIdAsync(record, sourceDocuments, ct);
+            lots.Add(lot);
+        }
+
+        return lots;
+    }
+
+    private async Task<string?> RecoverLotTradeIdAsync(
+        OpenPositionLotRecord record,
+        Dictionary<Guid, UltimaBcsReportDocument?> sourceDocuments,
+        CancellationToken ct)
+    {
+        if (string.Equals(record.AssetKind, "derivative", StringComparison.OrdinalIgnoreCase) ||
+            record.InstrumentKey.StartsWith('F'))
+            return record.InstrumentKey;
+
+        if (!sourceDocuments.TryGetValue(record.SourceReportId, out var document))
+        {
+            var snapshot = await _reports.GetAsync(record.SourceReportId, ct);
+            document = snapshot?.Document;
+            sourceDocuments[record.SourceReportId] = document;
+        }
+
+        if (document is null) return null;
+
+        var matches = document.SecurityTransfers
+            .Where(x =>
+                (string.Equals(x.OperationType, "Buy", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(x.OperationType, "Purchase", StringComparison.OrdinalIgnoreCase)) &&
+                string.Equals(x.Isin, record.InstrumentKey, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(x.TradeId))
+            .Where(x =>
+            {
+                var date = DateParsing.ParseRu(x.PaymentDate) ?? DateParsing.ParseRu(x.TradeDate);
+                return date == record.PurchaseDate;
+            })
+            .Select(x => x.TradeId!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        return matches.Count == 1 ? matches[0] : null;
     }
 
     /// <summary>
@@ -491,6 +541,7 @@ public sealed class UltimaBcsReportService
     {
         LotId = r.Id,
         InstrumentKey = r.InstrumentKey,
+        TradeId = r.TradeId,
         PurchaseDate = r.PurchaseDate,
         Currency = r.Currency,
         RemainingQty = r.QuantityRemaining,

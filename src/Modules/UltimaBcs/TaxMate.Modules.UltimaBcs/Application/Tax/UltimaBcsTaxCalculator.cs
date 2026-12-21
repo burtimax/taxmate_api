@@ -295,6 +295,7 @@ public sealed class UltimaBcsTaxCalculator
             string? expenseCurrency = null;
             var matched = false;
             var expenseTradeIds = new List<string>();
+            var expenseLegs = new List<ExpenseFxLeg>();
             var commissionLegs = new List<CommissionFxLeg>();
 
             if (qty > 0 && !string.IsNullOrWhiteSpace(sell.Isin))
@@ -307,7 +308,8 @@ public sealed class UltimaBcsTaxCalculator
                     var take = Math.Min(lot.RemainingQty, qty - matchedQty);
                     if (take <= 0) break;
 
-                    expenseFx += lot.UnitCost * take;
+                    var lotExpenseFx = lot.UnitCost * take;
+                    expenseFx += lotExpenseFx;
                     var lotCommission = lot.CommissionPerUnit * take;
                     commissionFromLots += lotCommission;
                     if (lotCommission > 0)
@@ -317,6 +319,13 @@ public sealed class UltimaBcsTaxCalculator
                     expenseDate ??= lot.Date;
                     expenseCurrency ??= lot.Currency;
                     matched = true;
+                    expenseLegs.Add(new ExpenseFxLeg
+                    {
+                        TradeId = lot.TradeId,
+                        Date = lot.Date,
+                        Quantity = take,
+                        AmountFx = lotExpenseFx
+                    });
                     if (!string.IsNullOrWhiteSpace(lot.TradeId) &&
                         !expenseTradeIds.Contains(lot.TradeId, StringComparer.OrdinalIgnoreCase))
                         expenseTradeIds.Add(lot.TradeId);
@@ -339,8 +348,6 @@ public sealed class UltimaBcsTaxCalculator
                 commissionLegs.Add(new CommissionFxLeg { AmountFx = sellCommission, Date = paymentDate.Value });
 
             var needsManual = !matched || matchedQty < qty;
-            if (HasExpenseOverride(manualMap.GetValueOrDefault(id)))
-                needsManual = false;
 
             var op = CreateOp(
                 id: id,
@@ -358,6 +365,9 @@ public sealed class UltimaBcsTaxCalculator
                 commissionFx: sellCommission + commissionFromLots);
 
             op.CommissionLegs = commissionLegs;
+            op.ExpenseLegs = expenseLegs;
+            if (matchedQty > 0)
+                op.MatchedQuantity = matchedQty;
 
             if (matched && expenseFx > 0)
             {
@@ -374,7 +384,7 @@ public sealed class UltimaBcsTaxCalculator
                 op.StatusMessage = null;
             }
 
-            if (needsManual && !HasExpenseOverride(manualMap.GetValueOrDefault(id)))
+            if (needsManual)
             {
                 op.Status = OperationStatus.NeedsManualExpense;
                 op.StatusMessage = matchedQty > 0
@@ -393,6 +403,7 @@ public sealed class UltimaBcsTaxCalculator
             open.Add(new OpenPositionCarry
             {
                 InstrumentKey = lot.Isin!,
+                TradeId = lot.TradeId,
                 Ticker = lot.Ticker,
                 AssetKind = lot.AssetKind,
                 QuantityRemaining = lot.RemainingQty,
@@ -423,6 +434,8 @@ public sealed class UltimaBcsTaxCalculator
 
             foreach (var leg in op.CommissionLegs)
                 yield return (op.Currency, leg.Date);
+            foreach (var leg in op.ExpenseLegs)
+                yield return (op.Currency, leg.Date);
         }
 
         foreach (var m in manualMap.Values)
@@ -432,6 +445,11 @@ public sealed class UltimaBcsTaxCalculator
                 yield return (cur, m.IncomeDate.Value);
             if (m.ExpenseDate is not null)
                 yield return (cur, m.ExpenseDate.Value);
+            foreach (var part in m.ResolveExpenseParts())
+            {
+                if (part.Date is not null)
+                    yield return (cur, part.Date.Value);
+            }
             if (m.CommissionDate is not null)
                 yield return (cur, m.CommissionDate.Value);
         }
@@ -471,18 +489,23 @@ public sealed class UltimaBcsTaxCalculator
 
             if (op.ExpenseAmountFx is not null && op.ExpenseAmountFx > 0)
             {
-                var expenseDate = op.ExpenseDate ?? op.IncomeDate;
-                var expenseRate = op.ExpenseFxRate ?? fx.GetRate(op.Currency, expenseDate);
-                if (expenseRate is null)
-                {
-                    op.Status = OperationStatus.Warning;
-                    op.StatusMessage = AppendMessage(op.StatusMessage, $"Нет курса для расхода на {DateParsing.FormatRu(expenseDate)}");
-                }
+                if (op.ExpenseLegs.Count > 0)
+                    ApplyExpenseLegsRub(op, fx, issues);
                 else
                 {
-                    op.ExpenseFxRate = expenseRate;
-                    op.ExpenseDate = expenseDate;
-                    op.ExpenseAmountRub = Round2(op.ExpenseAmountFx.Value * expenseRate.Value);
+                    var expenseDate = op.ExpenseDate ?? op.IncomeDate;
+                    var expenseRate = op.ExpenseFxRate ?? fx.GetRate(op.Currency, expenseDate);
+                    if (expenseRate is null)
+                    {
+                        op.Status = OperationStatus.Warning;
+                        op.StatusMessage = AppendMessage(op.StatusMessage, $"Нет курса для расхода на {DateParsing.FormatRu(expenseDate)}");
+                    }
+                    else
+                    {
+                        op.ExpenseFxRate = expenseRate;
+                        op.ExpenseDate = expenseDate;
+                        op.ExpenseAmountRub = Round2(op.ExpenseAmountFx.Value * expenseRate.Value);
+                    }
                 }
             }
 
@@ -497,6 +520,40 @@ public sealed class UltimaBcsTaxCalculator
             if (op.Status != OperationStatus.Warning)
                 op.Status = OperationStatus.Ok;
         }
+    }
+
+    private static void ApplyExpenseLegsRub(TaxOperation op, IFxRateService fx, List<string> issues)
+    {
+        decimal sum = 0;
+        decimal? singleRate = null;
+        var distinctRates = new HashSet<decimal>();
+        var missingRate = false;
+
+        foreach (var leg in op.ExpenseLegs)
+        {
+            if (leg.AmountFx <= 0 && leg.Quantity <= 0) continue;
+            var rate = leg.FxRate ?? fx.GetRate(op.Currency, leg.Date);
+            if (rate is null)
+            {
+                missingRate = true;
+                op.Status = OperationStatus.Warning;
+                op.StatusMessage = AppendMessage(
+                    op.StatusMessage,
+                    $"Нет курса для расхода на {DateParsing.FormatRu(leg.Date)}");
+                issues.Add(op.StatusMessage!);
+                continue;
+            }
+
+            leg.FxRate = rate;
+            leg.AmountRub = Round2(leg.AmountFx * rate.Value);
+            sum += leg.AmountRub;
+            distinctRates.Add(rate.Value);
+            singleRate = rate;
+        }
+
+        op.ExpenseAmountRub = sum;
+        op.ExpenseDate ??= op.ExpenseLegs[0].Date;
+        op.ExpenseFxRate = !missingRate && distinctRates.Count == 1 ? singleRate : null;
     }
 
     private static void ApplyCommissionRub(
@@ -531,7 +588,9 @@ public sealed class UltimaBcsTaxCalculator
 
                 singleRate = rate;
                 singleDate ??= leg.Date;
-                sum += Round2(leg.AmountFx * rate.Value);
+                leg.FxRate = rate;
+                leg.AmountRub = Round2(leg.AmountFx * rate.Value);
+                sum += leg.AmountRub;
             }
 
             op.CommissionAmountRub = Round2(sum);
@@ -564,6 +623,8 @@ public sealed class UltimaBcsTaxCalculator
     {
         foreach (var op in ops.Where(o => o.ExpenseDate is not null && o.ExpenseFxRate is null))
         {
+            if (op.ExpenseLegs.Select(x => x.Date).Distinct().Skip(1).Any())
+                continue;
             var rate = fx.GetRate(op.Currency, op.ExpenseDate!.Value);
             if (rate is not null)
                 op.ExpenseFxRate = rate;
@@ -729,6 +790,7 @@ public sealed class UltimaBcsTaxCalculator
             open.Add(new OpenPositionCarry
             {
                 InstrumentKey = pos.TradeId,
+                TradeId = pos.TradeId,
                 Ticker = purchase?.ProductName ?? purchase?.ProductType,
                 AssetKind = "derivative",
                 QuantityRemaining = 1m,
@@ -746,7 +808,7 @@ public sealed class UltimaBcsTaxCalculator
     }
 
     private static bool HasExpenseOverride(ManualAdjustment? manual)
-        => manual is not null && manual.ExpenseAmountFx is not null && manual.ExpenseDate is not null;
+        => manual is not null && manual.ResolveExpenseParts().Count > 0;
 
     private static void ApplyManualAdjustment(TaxOperation op, ManualAdjustment manual)
     {
@@ -772,14 +834,7 @@ public sealed class UltimaBcsTaxCalculator
         }
 
         if (HasExpenseOverride(manual))
-        {
-            op.ExpenseAmountFx = manual.ExpenseAmountFx;
-            op.ExpenseDate = manual.ExpenseDate;
-            if (manual.ExpenseFxRateOverride is not null)
-                op.ExpenseFxRate = manual.ExpenseFxRateOverride;
-            op.ExpenseIsManual = true;
-            op.Status = OperationStatus.Ok;
-        }
+            ApplyManualExpenseParts(op, manual);
 
         if (manual.CommissionFx is not null)
         {
@@ -808,10 +863,90 @@ public sealed class UltimaBcsTaxCalculator
 
         if (!string.IsNullOrWhiteSpace(manual.Note))
             op.StatusMessage = manual.Note;
+        else if (op.Status == OperationStatus.NeedsManualExpense)
+        {
+            // Сообщение о неполном покрытии уже выставлено при применении частей.
+        }
         else if (op.ExpenseIsManual && string.IsNullOrWhiteSpace(op.StatusMessage))
-            op.StatusMessage = "Расход указан вручную";
+            op.StatusMessage = op.ExpenseLegs.Any(x => !x.IsManual)
+                ? "Расход дополнен вручную"
+                : "Расход указан вручную";
         else if (op.IncomeIsManual || op.CommissionIsManual)
             op.StatusMessage ??= "Изменено вручную";
+    }
+
+    private static void ApplyManualExpenseParts(TaxOperation op, ManualAdjustment manual)
+    {
+        var parts = manual.ResolveExpenseParts();
+        var legacy = manual.UsesLegacySingleExpense;
+        var supplement = !legacy
+            && op.Status == OperationStatus.NeedsManualExpense
+            && op.ExpenseLegs.Any(x => !x.IsManual);
+
+        if (!supplement)
+        {
+            op.ExpenseLegs = [];
+            op.MatchedQuantity = null;
+            op.ExpenseTradeIds = [];
+            op.ExpenseFxRate = null;
+        }
+
+        foreach (var part in parts)
+        {
+            var tradeId = string.IsNullOrWhiteSpace(part.TradeId) ? null : part.TradeId.Trim();
+            op.ExpenseLegs.Add(new ExpenseFxLeg
+            {
+                TradeId = tradeId,
+                Date = part.Date!.Value,
+                Quantity = part.Quantity ?? 0m,
+                AmountFx = part.AmountFx!.Value,
+                FxRate = legacy ? manual.ExpenseFxRateOverride : null,
+                IsManual = true
+            });
+            if (tradeId is not null &&
+                !op.ExpenseTradeIds.Contains(tradeId, StringComparer.OrdinalIgnoreCase))
+                op.ExpenseTradeIds.Add(tradeId);
+        }
+
+        op.ExpenseAmountFx = op.ExpenseLegs.Sum(x => x.AmountFx);
+        op.ExpenseDate = op.ExpenseLegs[0].Date;
+        op.ExpenseIsManual = true;
+
+        var manualQty = parts.Sum(x => x.Quantity ?? 0m);
+        if (supplement)
+            op.MatchedQuantity = (op.MatchedQuantity ?? 0m) + manualQty;
+        else if (manualQty > 0m)
+            op.MatchedQuantity = manualQty;
+        else if (legacy && op.Quantity is not null)
+            op.MatchedQuantity = op.Quantity;
+
+        if (legacy)
+        {
+            op.Status = OperationStatus.Ok;
+            return;
+        }
+
+        if (op.Kind == IncomeKind.SecuritySale && op.Quantity is decimal saleQty && saleQty > 0m)
+        {
+            var matched = op.MatchedQuantity ?? 0m;
+            if (matched / saleQty >= 0.999m)
+            {
+                op.Status = OperationStatus.Ok;
+                op.StatusMessage = null;
+            }
+            else
+            {
+                op.Status = OperationStatus.NeedsManualExpense;
+                op.StatusMessage = matched > 0m
+                    ? $"Найдена только часть покупки ({matched} из {saleQty}). Укажите расходы вручную."
+                    : "Покупка не найдена в отчёте и в открытых позициях. Укажите расходы вручную.";
+            }
+
+            return;
+        }
+
+        op.Status = OperationStatus.Ok;
+        op.StatusMessage = null;
     }
 
     private static TaxOperation? CreateManualOperation(ManualAdjustment manual, List<string> issues)
@@ -1087,6 +1222,7 @@ public sealed class UltimaBcsTaxCalculator
             LotId = prior.LotId;
             Date = prior.PurchaseDate;
             Isin = prior.InstrumentKey;
+            TradeId = prior.TradeId;
             Currency = prior.Currency;
             OriginalQty = prior.RemainingQty;
             RemainingQty = prior.RemainingQty;

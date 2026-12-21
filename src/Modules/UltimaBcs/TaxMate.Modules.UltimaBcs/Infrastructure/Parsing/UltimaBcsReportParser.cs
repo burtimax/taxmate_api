@@ -18,18 +18,27 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         new(@"^(?<ticker>[A-Z_]{1,20})\s+(?<isin>[A-Z0-9]{10,12})\s+(?<currency>[A-Z]{3})\s+(?<price>\d+(?:\.\d+)?)$",
             RegexOptions.Compiled);
 
+    // Числа с пробелом тысяч: 2 000 / 7 816.75 / 119 100.00
+    private const string ReportNumberPattern = @"\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?";
+
     private static readonly Regex TransferRegex =
-        new(@"^(?<date>\d{2}\.\d{2}\.\d{4})\s+(?<location>.+?)\s+(?<type>Credit|Debit)\s+(?<amount>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})\s+(?<details>.+)$",
+        new(@"^(?<date>\d{2}\.\d{2}\.\d{4})\s+(?<location>.+?)\s+(?<type>Credit|Debit)\s+(?<amount>" + ReportNumberPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<details>.+)$",
             RegexOptions.Compiled);
 
     private static readonly Regex Section3ValueLineRegex =
-        new(@"^(?<notional>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s+(?<valueCoefficient>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})\s+(?<venue>[A-Z]+)$",
+        new(@"^(?<notional>" + ReportNumberPattern + @")\s+(?<valueCoefficient>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})\s+(?<venue>[A-Z]+)$",
             RegexOptions.Compiled);
 
-    // Числа с пробелом тысяч: 2 000 / 100 578.00; N/A как пропуск
-    private static readonly Regex SecurityTransferRegex =
-        new(@"^(?<tradeDate>\d{2}\.\d{2}\.\d{4})\s+(?<tradeId>\S+)\s+(?<assetType>Shares|Bonds)\s+(?<isin>[A-Z0-9]{10,12})\s+(?<operation>Sell|Buy|Receipt|Purchase|Delivery)\s+(?<qty>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s+(?<price>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|N\/A|-)\s+(?<markup>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|N\/A|-)\s+(?<amount>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|N\/A|-)\s+(?<accrual>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|N\/A|-)\s+(?<currency>[A-Z]{3})\s+(?<venue>\S+)",
+    // Префикс 2.2; числовые колонки разбираются отдельно, чтобы пробел тысяч
+    // не склеивал Quantity с Price (`25 340.10`) и не резал Amount (`7 816.75`).
+    private static readonly Regex SecurityTransferPrefixRegex =
+        new(@"^(?<tradeDate>\d{2}\.\d{2}\.\d{4})\s+(?<tradeId>\S+)\s+(?<assetType>Shares|Bonds|ADR)\s+(?<isin>[A-Z0-9]{10,12})\s+(?<operation>Sell|Buy|Receipt|Purchase|Delivery)\s+(?<rest>.+)$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex IntegerTokenRegex = new(@"^\d+$", RegexOptions.Compiled);
+    private static readonly Regex ThousandGroupRegex = new(@"^\d{3}$", RegexOptions.Compiled);
+    private static readonly Regex ThousandDecimalGroupRegex = new(@"^\d{3}\.\d+$", RegexOptions.Compiled);
+    private static readonly Regex NumberTokenRegex = new(@"^\d+(?:\.\d+)?$", RegexOptions.Compiled);
 
     public bool CanParse(Stream pdfStream)
     {
@@ -119,8 +128,10 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
 
     private static string NormalizeLine(string line)
     {
-        line = line.Replace('\u00A0', ' ');
-        line = Regex.Replace(line, @"[ \t]+", " ");
+        // NBSP / thin / narrow space и прочие пробельные символы тысяч → обычный пробел
+        var chars = line.Select(c => char.IsWhiteSpace(c) ? ' ' : c).ToArray();
+        line = new string(chars);
+        line = Regex.Replace(line, @" +", " ");
         return line.Trim();
     }
 
@@ -228,11 +239,11 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex OutstandingNotionalRegex =
-        new(@"OTC\s+(?<notional>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s+(?<coeff>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})",
+        new(@"OTC\s+(?<notional>" + ReportNumberPattern + @")\s+(?<coeff>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex OutstandingValuationRegex =
-        new(@"Transaction\s+details\s+section\s+(?<value>\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})\s+(?<date>\d{2}\.\d{2}\.\d{4})",
+        new(@"Transaction\s+details\s+section\s+(?<value>" + ReportNumberPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<date>\d{2}\.\d{2}\.\d{4})",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static List<SecurityTransfer> ParseSecurityTransfers(string sectionText)
@@ -240,8 +251,10 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         var list = new List<SecurityTransfer>();
         foreach (var line in sectionText.Split('\n').Select(NormalizeLine))
         {
-            var m = SecurityTransferRegex.Match(line);
+            var m = SecurityTransferPrefixRegex.Match(line);
             if (!m.Success) continue;
+            if (!TryParseSecurityColumns(m.Groups["rest"].Value, out var columns))
+                continue;
 
             list.Add(new SecurityTransfer
             {
@@ -250,15 +263,101 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
                 AssetType = m.Groups["assetType"].Value,
                 Isin = m.Groups["isin"].Value,
                 OperationType = m.Groups["operation"].Value,
-                Quantity = ParseOptionalDecimal(m.Groups["qty"].Value),
-                Price = ParseOptionalDecimal(m.Groups["price"].Value),
-                Amount = ParseOptionalDecimal(m.Groups["amount"].Value),
-                Currency = m.Groups["currency"].Value,
-                Venue = m.Groups["venue"].Value
+                Quantity = columns.Quantity,
+                Price = columns.Price,
+                Amount = columns.Amount,
+                Accrual = columns.Accrual,
+                Currency = columns.Currency,
+                Venue = columns.Venue
             });
         }
         return list;
     }
+
+    /// <summary>
+    /// 2.2 после Operation: Quantity Price MarkUp Amount Accrual Currency Venue.
+    /// Quantity — целое с группами тысяч; остальные числа могут быть дробными.
+    /// Пробел внутри числа не должен забирать соседнюю колонку.
+    /// </summary>
+    private static bool TryParseSecurityColumns(string rest, out SecurityColumns columns)
+    {
+        columns = default;
+        var tokens = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var i = 0;
+
+        if (!TryReadIntegerQuantity(tokens, ref i, out var quantity)) return false;
+        if (!TryReadOptionalNumber(tokens, ref i, out var price)) return false;
+        if (!TryReadOptionalNumber(tokens, ref i, out _)) return false; // Mark Up / Mark Down
+        if (!TryReadOptionalNumber(tokens, ref i, out var amount)) return false;
+        if (!TryReadOptionalNumber(tokens, ref i, out var accrual)) return false;
+        if (i >= tokens.Length || !Regex.IsMatch(tokens[i], @"^[A-Z]{3}$")) return false;
+        var currency = tokens[i++];
+        if (i >= tokens.Length) return false;
+        var venue = tokens[i];
+
+        columns = new SecurityColumns(quantity, price, amount, accrual, currency, venue);
+        return true;
+    }
+
+    private static bool TryReadIntegerQuantity(string[] tokens, ref int index, out decimal quantity)
+    {
+        quantity = 0;
+        if (index >= tokens.Length || !IntegerTokenRegex.IsMatch(tokens[index]))
+            return false;
+
+        var assembled = tokens[index++];
+        while (index < tokens.Length && ThousandGroupRegex.IsMatch(tokens[index]))
+            assembled += tokens[index++];
+
+        quantity = ParseDecimal(assembled);
+        return true;
+    }
+
+    private static bool TryReadOptionalNumber(string[] tokens, ref int index, out decimal? value)
+    {
+        value = null;
+        if (index >= tokens.Length) return false;
+
+        var token = tokens[index];
+        if (token is "-" or "N/A" or "n/a")
+        {
+            index++;
+            return true;
+        }
+
+        if (!NumberTokenRegex.IsMatch(token)) return false;
+
+        var assembled = token;
+        index++;
+        var hasDecimal = assembled.Contains('.');
+        while (index < tokens.Length && !hasDecimal)
+        {
+            if (ThousandGroupRegex.IsMatch(tokens[index]))
+            {
+                assembled += tokens[index++];
+                continue;
+            }
+
+            if (ThousandDecimalGroupRegex.IsMatch(tokens[index]))
+            {
+                assembled += tokens[index++];
+                break;
+            }
+
+            break;
+        }
+
+        value = ParseDecimal(assembled);
+        return true;
+    }
+
+    private readonly record struct SecurityColumns(
+        decimal Quantity,
+        decimal? Price,
+        decimal? Amount,
+        decimal? Accrual,
+        string Currency,
+        string Venue);
 
     /// <summary>
     /// 2.2 не содержит Payment Date и Brokerage fee — подтягиваем из 2.1 по Trade ID.
@@ -450,13 +549,6 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         }
     }
 
-    private static decimal? ParseOptionalDecimal(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        if (value is "-" or "N/A" or "n/a") return null;
-        return ParseDecimal(value);
-    }
-
     private static List<OtcTrade> ParseTradesSection(string sectionText)
     {
         var lines = sectionText
@@ -573,7 +665,7 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
 
     private static decimal ParseDecimal(string value)
     {
-        value = value.Replace(" ", "");
+        value = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
         return decimal.Parse(value, NumberStyles.Any, CultureInfo.InvariantCulture);
     }
 

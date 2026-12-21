@@ -7,6 +7,7 @@ public sealed class PriorSecurityLot
 {
     public Guid LotId { get; set; }
     public string InstrumentKey { get; set; } = "";
+    public string? TradeId { get; set; }
     public DateOnly PurchaseDate { get; set; }
     public string Currency { get; set; } = "USD";
     public decimal RemainingQty { get; set; }
@@ -21,6 +22,7 @@ public sealed class PriorSecurityLot
 public sealed class OpenPositionCarry
 {
     public string InstrumentKey { get; set; } = "";
+    public string? TradeId { get; set; }
     public string? Ticker { get; set; }
     public string AssetKind { get; set; } = "share";
     public decimal QuantityRemaining { get; set; }

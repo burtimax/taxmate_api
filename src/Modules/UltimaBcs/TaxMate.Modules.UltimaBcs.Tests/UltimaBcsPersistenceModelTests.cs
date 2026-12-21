@@ -25,7 +25,8 @@ public class UltimaBcsPersistenceModelTests
             "20261207220000_InitUltimaBcs",
             "20261207231000_NullableTaxReportClientId",
             "20261207232000_OpenLotsBelongToTaxReport",
-            "20261212090440_WidenOpenLotTicker");
+            "20261212090440_WidenOpenLotTicker",
+            "20261221215500_OpenLotTradeId");
     }
 
     [Fact]

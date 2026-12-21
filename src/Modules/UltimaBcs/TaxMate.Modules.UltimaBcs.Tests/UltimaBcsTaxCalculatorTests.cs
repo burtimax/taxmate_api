@@ -31,7 +31,8 @@ public class UltimaBcsTaxCalculatorTests
                 Currency = "USD",
                 RemainingQty = 10,
                 UnitCostFx = 50m,
-                CommissionFxPerUnit = 0m
+                CommissionFxPerUnit = 0m,
+                TradeId = "PRIORBUY"
             }
         };
 
@@ -71,6 +72,11 @@ public class UltimaBcsTaxCalculatorTests
         op.Status.Should().Be(OperationStatus.Ok);
         op.IncomeAmountFx.Should().Be(400m);
         op.ExpenseAmountFx.Should().Be(200m, "FIFO: 4 шт. * 50 USD из лота прошлых лет");
+        op.ExpenseTradeIds.Should().Equal("PRIORBUY");
+        op.ExpenseLegs.Should().ContainSingle();
+        op.ExpenseLegs[0].TradeId.Should().Be("PRIORBUY");
+        op.ExpenseLegs[0].Quantity.Should().Be(4m);
+        op.MatchedQuantity.Should().Be(4m);
         op.IncomeAmountRub.Should().Be(36_000m);
         op.ExpenseAmountRub.Should().Be(18_000m);
         op.FinancialResultRub.Should().Be(18_000m);
@@ -109,6 +115,215 @@ public class UltimaBcsTaxCalculatorTests
         result.Operations.Should().ContainSingle()
             .Which.Status.Should().Be(OperationStatus.NeedsManualExpense);
         result.NeedsManualExpenseCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenPartialSaleAcrossYearBuys_UsesFifoAndKeepsOpenRemainder()
+    {
+        var fx = FixedRateService(FixedRate);
+        const string isin = "US0378331005";
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodFrom = "01.01.2025",
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "10.01.2025",
+                    PaymentDate = "10.01.2025",
+                    TradeId = "BUY1",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 10m,
+                    Amount = 100m,
+                    Commission = 0m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "17.02.2025",
+                    PaymentDate = "17.02.2025",
+                    TradeId = "BUY2",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 10m,
+                    Amount = 200m,
+                    Commission = 0m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "21.03.2025",
+                    PaymentDate = "21.03.2025",
+                    TradeId = "SELL1",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Sell",
+                    Quantity = 15m,
+                    Amount = 450m,
+                    Commission = 0m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx);
+
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.Quantity.Should().Be(15m);
+        op.IncomeAmountFx.Should().Be(450m);
+        op.ExpenseAmountFx.Should().Be(200m, "FIFO: 10 шт. * 10 USD + 5 шт. * 20 USD");
+        op.ExpenseTradeIds.Should().Equal("BUY1", "BUY2");
+        op.ExpenseLegs.Should().HaveCount(2);
+        op.ExpenseLegs.Select(x => x.Quantity).Should().Equal(10m, 5m);
+        op.ExpenseLegs.Sum(x => x.AmountFx).Should().Be(op.ExpenseAmountFx);
+        op.ExpenseLegs.Sum(x => x.AmountRub).Should().Be(op.ExpenseAmountRub);
+        op.MatchedQuantity.Should().Be(15m);
+
+        var open = result.OpenPositions.Should().ContainSingle(p => p.InstrumentKey == isin).Subject;
+        open.QuantityRemaining.Should().Be(5m);
+        open.PurchaseCostFx.Should().Be(100m);
+        open.PurchaseDate.Should().Be(new DateOnly(2025, 2, 17));
+        open.TradeId.Should().Be("BUY2");
+    }
+
+    [Fact]
+    public async Task Calculate_WhenSaleConsumesTwoFullLots_KeepsSeparateExpenseLegs()
+    {
+        var fx = new MapFx(new Dictionary<DateOnly, decimal>
+        {
+            [new DateOnly(2025, 1, 10)] = 80m,
+            [new DateOnly(2025, 2, 17)] = 90m,
+            [new DateOnly(2025, 3, 21)] = 100m
+        });
+        const string isin = "US0378331005";
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodFrom = "01.01.2025",
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "10.01.2025",
+                    PaymentDate = "10.01.2025",
+                    TradeId = "BUY10",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 10m,
+                    Amount = 100m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "17.02.2025",
+                    PaymentDate = "17.02.2025",
+                    TradeId = "BUY15",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 15m,
+                    Amount = 300m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "21.03.2025",
+                    PaymentDate = "21.03.2025",
+                    TradeId = "SELL25",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Sell",
+                    Quantity = 25m,
+                    Amount = 500m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx);
+
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.Quantity.Should().Be(25m);
+        op.MatchedQuantity.Should().Be(25m);
+        op.ExpenseLegs.Should().HaveCount(2);
+        op.ExpenseLegs[0].TradeId.Should().Be("BUY10");
+        op.ExpenseLegs[0].Quantity.Should().Be(10m);
+        op.ExpenseLegs[0].AmountFx.Should().Be(100m);
+        op.ExpenseLegs[0].AmountRub.Should().Be(8_000m);
+        op.ExpenseLegs[1].TradeId.Should().Be("BUY15");
+        op.ExpenseLegs[1].Quantity.Should().Be(15m);
+        op.ExpenseLegs[1].AmountFx.Should().Be(300m);
+        op.ExpenseLegs[1].AmountRub.Should().Be(27_000m);
+        op.ExpenseAmountFx.Should().Be(400m);
+        op.ExpenseAmountRub.Should().Be(35_000m);
+        op.ExpenseFxRate.Should().BeNull();
+        result.OpenPositions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Calculate_WhenAdrPartialSale_UsesFifoAndKeepsOpenRemainder()
+    {
+        var fx = FixedRateService(FixedRate);
+        const string isin = "US50202M1027";
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "11.04.2025",
+                    PaymentDate = "11.04.2025",
+                    TradeId = "ADRBUY",
+                    AssetType = "ADR",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 250m,
+                    Amount = 5_497.50m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "09.05.2025",
+                    PaymentDate = "09.05.2025",
+                    TradeId = "ADRSELL",
+                    AssetType = "ADR",
+                    Isin = isin,
+                    OperationType = "Sell",
+                    Quantity = 100m,
+                    Amount = 2_730.00m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx);
+
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.Quantity.Should().Be(100m);
+        op.IncomeAmountFx.Should().Be(2_730.00m);
+        op.ExpenseAmountFx.Should().Be(2_199.00m, "FIFO: 100/250 от стоимости покупки 5497.50");
+
+        var open = result.OpenPositions.Should().ContainSingle(p => p.InstrumentKey == isin).Subject;
+        open.QuantityRemaining.Should().Be(150m);
+        open.AssetKind.Should().Be("share");
+        open.PurchaseCostFx.Should().Be(3_298.50m);
+        open.TradeId.Should().Be("ADRBUY");
     }
 
     [Fact]
@@ -201,7 +416,13 @@ public class UltimaBcsTaxCalculatorTests
         op.ExpenseDate.Should().Be(new DateOnly(2025, 3, 18), "расход на Payment Date, не Trade Date");
         op.CommissionFx.Should().Be(205m);
         op.CommissionLegs.Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(new CommissionFxLeg { AmountFx = 205m, Date = new DateOnly(2025, 3, 18) });
+            .Which.Should().BeEquivalentTo(new CommissionFxLeg
+            {
+                AmountFx = 205m,
+                Date = new DateOnly(2025, 3, 18),
+                FxRate = 80m,
+                AmountRub = 205m * 80m
+            });
         op.CommissionDate.Should().Be(new DateOnly(2025, 3, 18));
         op.CommissionFxRate.Should().Be(80m);
         op.ExpenseAmountRub.Should().Be(410_000m * 80m);
@@ -251,6 +472,158 @@ public class UltimaBcsTaxCalculatorTests
         op.ExpenseDate.Should().Be(new DateOnly(2024, 1, 15));
         op.Status.Should().Be(OperationStatus.Ok);
         op.StatusMessage.Should().Be("legacy");
+        op.ExpenseLegs.Should().ContainSingle();
+        op.ExpenseLegs[0].IsManual.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Calculate_WhenPartialFifoSupplementedByManualPart_ClosesSale()
+    {
+        var fx = new MapFx(new Dictionary<DateOnly, decimal>
+        {
+            [new DateOnly(2025, 1, 10)] = 80m,
+            [new DateOnly(2025, 2, 17)] = 90m,
+            [new DateOnly(2025, 3, 21)] = 100m
+        });
+        const string isin = "US0378331005";
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodFrom = "01.01.2025",
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "10.01.2025",
+                    PaymentDate = "10.01.2025",
+                    TradeId = "BUY5",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Buy",
+                    Quantity = 5m,
+                    Amount = 50m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                },
+                new SecurityTransfer
+                {
+                    TradeDate = "21.03.2025",
+                    PaymentDate = "21.03.2025",
+                    TradeId = "SELL15",
+                    AssetType = "Shares",
+                    Isin = isin,
+                    OperationType = "Sell",
+                    Quantity = 15m,
+                    Amount = 450m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var adjustments = new List<ManualAdjustment>
+        {
+            new()
+            {
+                OperationId = "sell-0-US0378331005-20250321",
+                ExpenseParts =
+                [
+                    new ManualExpensePart
+                    {
+                        Date = new DateOnly(2025, 2, 17),
+                        AmountFx = 200m,
+                        Quantity = 10m,
+                        TradeId = "MANUAL10"
+                    }
+                ]
+            }
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx, adjustments);
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.MatchedQuantity.Should().Be(15m);
+        op.ExpenseLegs.Should().HaveCount(2);
+        op.ExpenseLegs[0].TradeId.Should().Be("BUY5");
+        op.ExpenseLegs[0].IsManual.Should().BeFalse();
+        op.ExpenseLegs[0].Quantity.Should().Be(5m);
+        op.ExpenseLegs[0].AmountRub.Should().Be(4_000m);
+        op.ExpenseLegs[1].TradeId.Should().Be("MANUAL10");
+        op.ExpenseLegs[1].IsManual.Should().BeTrue();
+        op.ExpenseLegs[1].Quantity.Should().Be(10m);
+        op.ExpenseLegs[1].AmountRub.Should().Be(18_000m);
+        op.ExpenseAmountFx.Should().Be(250m);
+        op.ExpenseAmountRub.Should().Be(22_000m);
+        op.ExpenseTradeIds.Should().Equal("BUY5", "MANUAL10");
+        result.NeedsManualExpenseCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenNoFifoAndTwoManualParts_KeepsSeparateLegs()
+    {
+        var fx = new MapFx(new Dictionary<DateOnly, decimal>
+        {
+            [new DateOnly(2025, 1, 10)] = 80m,
+            [new DateOnly(2025, 2, 17)] = 90m,
+            [new DateOnly(2025, 3, 21)] = 100m
+        });
+        var document = new UltimaBcsReportDocument
+        {
+            PeriodTo = "31.12.2025",
+            SecurityTransfers =
+            [
+                new SecurityTransfer
+                {
+                    TradeDate = "21.03.2025",
+                    PaymentDate = "21.03.2025",
+                    TradeId = "SELL25",
+                    AssetType = "Shares",
+                    Isin = "US0378331005",
+                    OperationType = "Sell",
+                    Quantity = 25m,
+                    Amount = 500m,
+                    Currency = "USD",
+                    Venue = "NASDAQ"
+                }
+            ]
+        };
+
+        var adjustments = new List<ManualAdjustment>
+        {
+            new()
+            {
+                OperationId = "sell-0-US0378331005-20250321",
+                ExpenseParts =
+                [
+                    new ManualExpensePart
+                    {
+                        Date = new DateOnly(2025, 1, 10),
+                        AmountFx = 100m,
+                        Quantity = 10m,
+                        TradeId = "BUY10"
+                    },
+                    new ManualExpensePart
+                    {
+                        Date = new DateOnly(2025, 2, 17),
+                        AmountFx = 300m,
+                        Quantity = 15m,
+                        TradeId = "BUY15"
+                    }
+                ]
+            }
+        };
+
+        var result = await _calculator.CalculateAsync(document, fx, adjustments);
+        var op = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.SecuritySale).Subject;
+        op.Status.Should().Be(OperationStatus.Ok);
+        op.MatchedQuantity.Should().Be(25m);
+        op.ExpenseLegs.Should().HaveCount(2);
+        op.ExpenseLegs.Should().OnlyContain(x => x.IsManual);
+        op.ExpenseLegs[0].AmountRub.Should().Be(8_000m);
+        op.ExpenseLegs[1].AmountRub.Should().Be(27_000m);
+        op.ExpenseAmountFx.Should().Be(400m);
+        op.ExpenseAmountRub.Should().Be(35_000m);
+        op.ExpenseFxRate.Should().BeNull();
     }
 
     [Fact]

@@ -42,6 +42,8 @@ public sealed class ManualAdjustment
     public DateOnly? ExpenseDate { get; set; }
     public decimal? ExpenseAmountFx { get; set; }
     public decimal? ExpenseFxRateOverride { get; set; }
+    /// <summary>Ручные расходные части. Пустой список читается из старых полей даты и суммы.</summary>
+    public List<ManualExpensePart> ExpenseParts { get; set; } = [];
 
     /// <summary>Alias для обратной совместимости JSON: PurchaseDate → ExpenseDate.</summary>
     public DateOnly? PurchaseDate
@@ -60,6 +62,41 @@ public sealed class ManualAdjustment
     public DateOnly? CommissionDate { get; set; }
     public decimal? CommissionFx { get; set; }
     public decimal? CommissionFxRateOverride { get; set; }
+
+    /// <summary>Старый одиночный расход без списка частей.</summary>
+    public bool UsesLegacySingleExpense =>
+        ExpenseParts.Count == 0 && ExpenseDate is not null && ExpenseAmountFx is not null;
+
+    public IReadOnlyList<ManualExpensePart> ResolveExpenseParts()
+    {
+        var parts = ExpenseParts
+            .Where(p => p.Date is not null && p.AmountFx is not null)
+            .ToList();
+        if (parts.Count > 0)
+            return parts;
+        if (ExpenseDate is not null && ExpenseAmountFx is not null)
+        {
+            return
+            [
+                new ManualExpensePart
+                {
+                    Date = ExpenseDate,
+                    AmountFx = ExpenseAmountFx
+                }
+            ];
+        }
+
+        return [];
+    }
+}
+
+/// <summary>Одна ручная расходная часть: дата, сумма, количество и Trade ID покупки.</summary>
+public sealed class ManualExpensePart
+{
+    public DateOnly? Date { get; set; }
+    public decimal? AmountFx { get; set; }
+    public decimal? Quantity { get; set; }
+    public string? TradeId { get; set; }
 }
 
 /// <summary>Часть комиссии в валюте на конкретную дату курса ЦБ.</summary>
@@ -67,6 +104,20 @@ public sealed class CommissionFxLeg
 {
     public decimal AmountFx { get; set; }
     public DateOnly Date { get; set; }
+    public decimal? FxRate { get; set; }
+    public decimal AmountRub { get; set; }
+}
+
+/// <summary>Расходная часть продажи ЦБ: лот FIFO или ручной ввод.</summary>
+public sealed class ExpenseFxLeg
+{
+    public string? TradeId { get; set; }
+    public DateOnly Date { get; set; }
+    public decimal Quantity { get; set; }
+    public decimal AmountFx { get; set; }
+    public decimal? FxRate { get; set; }
+    public decimal AmountRub { get; set; }
+    public bool IsManual { get; set; }
 }
 
 public sealed class TaxOperation
@@ -86,6 +137,8 @@ public sealed class TaxOperation
     public string? Ticker { get; set; }
     public string? Venue { get; set; }
     public decimal? Quantity { get; set; }
+    /// <summary>Сумма количеств расходных частей FIFO и ручного ввода.</summary>
+    public decimal? MatchedQuantity { get; set; }
 
     public decimal IncomeAmountFx { get; set; }
     public decimal? ExpenseAmountFx { get; set; }
@@ -98,6 +151,8 @@ public sealed class TaxOperation
     /// Если пусто — CommissionFx конвертируется курсом IncomeDate.
     /// </summary>
     public List<CommissionFxLeg> CommissionLegs { get; set; } = [];
+    /// <summary>Расходные части FIFO и ручного ввода.</summary>
+    public List<ExpenseFxLeg> ExpenseLegs { get; set; } = [];
 
     public decimal? IncomeFxRate { get; set; }
     public decimal? ExpenseFxRate { get; set; }

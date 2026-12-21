@@ -35,9 +35,29 @@ public sealed class ReportConflictDto
     public string Status { get; set; } = "";
 }
 
+public sealed class ExpenseLegDto
+{
+    public string? TradeId { get; set; }
+    public string Date { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public decimal AmountFx { get; set; }
+    public decimal? FxRate { get; set; }
+    public decimal AmountRub { get; set; }
+    public bool IsManual { get; set; }
+}
+
+public sealed class ManualExpensePartDto
+{
+    public string? Date { get; set; }
+    public decimal? AmountFx { get; set; }
+    public decimal? Quantity { get; set; }
+    public string? TradeId { get; set; }
+}
+
 public sealed class OpenPositionDto
 {
     public string InstrumentKey { get; set; } = "";
+    public string? TradeId { get; set; }
     public string? Ticker { get; set; }
     public string AssetKind { get; set; } = "";
     public decimal QuantityRemaining { get; set; }
@@ -73,6 +93,8 @@ public sealed class TaxOperationDto
     public string? Ticker { get; set; }
     public string? Venue { get; set; }
     public decimal? Quantity { get; set; }
+    public decimal? MatchedQuantity { get; set; }
+    public List<ExpenseLegDto> ExpenseLegs { get; set; } = [];
     public decimal IncomeAmountFx { get; set; }
     public decimal? ExpenseAmountFx { get; set; }
     public decimal? TaxWithheldFx { get; set; }
@@ -181,6 +203,7 @@ public sealed class ManualAdjustmentDto
     public string? ExpenseDate { get; set; }
     public decimal? ExpenseAmountFx { get; set; }
     public decimal? ExpenseFxRateOverride { get; set; }
+    public List<ManualExpensePartDto> ExpenseParts { get; set; } = [];
 
     /// <summary>Alias старого ManualExpense.PurchaseDate.</summary>
     public string? PurchaseDate
@@ -255,6 +278,7 @@ public static class ReportDtoMapper
             OpenPositions = c.OpenPositions.Select(o => new OpenPositionDto
             {
                 InstrumentKey = o.InstrumentKey,
+                TradeId = o.TradeId,
                 Ticker = o.Ticker,
                 AssetKind = o.AssetKind,
                 QuantityRemaining = o.QuantityRemaining,
@@ -299,6 +323,15 @@ public static class ReportDtoMapper
             ExpenseDate = DateParsing.ParseRu(d.ExpenseDate ?? d.PurchaseDate),
             ExpenseAmountFx = d.ExpenseAmountFx,
             ExpenseFxRateOverride = d.ExpenseFxRateOverride ?? d.FxRateOverride,
+            ExpenseParts = (d.ExpenseParts ?? [])
+                .Select(p => new ManualExpensePart
+                {
+                    Date = DateParsing.ParseRu(p.Date),
+                    AmountFx = p.AmountFx,
+                    Quantity = p.Quantity,
+                    TradeId = string.IsNullOrWhiteSpace(p.TradeId) ? null : p.TradeId.Trim()
+                })
+                .ToList(),
             CommissionDate = DateParsing.ParseRu(d.CommissionDate),
             CommissionFx = d.CommissionFx,
             CommissionFxRateOverride = d.CommissionFxRateOverride
@@ -319,6 +352,13 @@ public static class ReportDtoMapper
         ExpenseDate = a.ExpenseDate is null ? null : DateParsing.FormatRu(a.ExpenseDate.Value),
         ExpenseAmountFx = a.ExpenseAmountFx,
         ExpenseFxRateOverride = a.ExpenseFxRateOverride,
+        ExpenseParts = a.ResolveExpenseParts().Select(p => new ManualExpensePartDto
+        {
+            Date = p.Date is null ? null : DateParsing.FormatRu(p.Date.Value),
+            AmountFx = p.AmountFx,
+            Quantity = p.Quantity,
+            TradeId = p.TradeId
+        }).ToList(),
         CommissionDate = a.CommissionDate is null ? null : DateParsing.FormatRu(a.CommissionDate.Value),
         CommissionFx = a.CommissionFx,
         CommissionFxRateOverride = a.CommissionFxRateOverride
@@ -341,6 +381,17 @@ public static class ReportDtoMapper
         Ticker = o.Ticker,
         Venue = o.Venue,
         Quantity = o.Quantity,
+        MatchedQuantity = o.MatchedQuantity,
+        ExpenseLegs = o.ExpenseLegs.Select(leg => new ExpenseLegDto
+        {
+            TradeId = leg.TradeId,
+            Date = DateParsing.FormatRu(leg.Date),
+            Quantity = leg.Quantity,
+            AmountFx = leg.AmountFx,
+            FxRate = leg.FxRate,
+            AmountRub = leg.AmountRub,
+            IsManual = leg.IsManual
+        }).ToList(),
         IncomeAmountFx = o.IncomeAmountFx,
         ExpenseAmountFx = o.ExpenseAmountFx,
         TaxWithheldFx = o.TaxWithheldFx,

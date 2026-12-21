@@ -135,6 +135,12 @@ namespace TaxMate.Modules.UltimaBcs.Infrastructure.Persistence.Migrations
                         .HasColumnName("ticker")
                         .HasComment("Тикер / эмитент.");
 
+                    b.Property<string>("TradeId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("trade_id")
+                        .HasComment("Trade ID покупки / открытия позиции.");
+
                     b.Property<DateTimeOffset?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at")

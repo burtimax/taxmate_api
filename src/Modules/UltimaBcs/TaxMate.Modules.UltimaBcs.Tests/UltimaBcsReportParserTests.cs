@@ -22,6 +22,17 @@ public class UltimaBcsReportParserTests
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    private static string? FindTzPdf(params string[] relativeParts)
+    {
+        var fromOutput = Path.GetFullPath(Path.Combine(
+            new[] { AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "..", ".." }
+                .Concat(relativeParts).ToArray()));
+        var fromRepo = Path.GetFullPath(Path.Combine(
+            new[] { @"c:\Users\timof\Documents\Projects\046_taxmate_report_parsing" }
+                .Concat(relativeParts).ToArray()));
+        return new[] { fromOutput, fromRepo }.FirstOrDefault(File.Exists);
+    }
+
     [Fact]
     public void Parse_WhenSamplePdf_ExtractsOutstandingDerivativesAndOpeningFees()
     {
@@ -48,6 +59,74 @@ public class UltimaBcsReportParserTests
             .Should().Contain(p => p.TradeId == "F100862IB2025071000050").Subject;
         outstandingWithFee.Commission.Should().Be(151.5m);
         outstandingWithFee.Notional.Should().Be(303_000m);
+    }
+
+    [Fact]
+    public void Parse_WhenPartialSharePurchasesPdf_ReadsQuantityAmountAndAdr()
+    {
+        var path = FindTzPdf("ТехЗадание", "Покупка акций частями пример.pdf");
+        if (path is null)
+            return;
+
+        using var stream = File.OpenRead(path);
+        var doc = _parser.Parse(stream, Path.GetFileName(path));
+
+        doc.SecurityTransfers.Should().NotBeEmpty();
+        doc.SecurityTransfers.Should().OnlyContain(x => x.Quantity > 0);
+
+        var teslaSell = doc.SecurityTransfers.Should()
+            .Contain(x => x.TradeId == "3330410GTNA4").Subject;
+        teslaSell.AssetType.Should().Be("Shares");
+        teslaSell.OperationType.Should().Be("Sell");
+        teslaSell.Quantity.Should().Be(25m);
+        teslaSell.Price.Should().Be(312.67m);
+        teslaSell.Amount.Should().Be(7_816.75m);
+
+        var teslaBuy = doc.SecurityTransfers.Should()
+            .Contain(x => x.TradeId == "2123560GTNA2").Subject;
+        teslaBuy.Quantity.Should().Be(25m);
+        teslaBuy.Price.Should().Be(340.10m);
+        teslaBuy.Amount.Should().Be(8_502.50m);
+
+        doc.SecurityTransfers.Where(x => x.AssetType == "ADR").Should().NotBeEmpty();
+        var adrBuy = doc.SecurityTransfers.Should()
+            .Contain(x => x.TradeId == "2676853GTNA2").Subject;
+        adrBuy.Quantity.Should().Be(250m);
+        adrBuy.Amount.Should().Be(5_497.50m);
+
+        var adrSell = doc.SecurityTransfers.Should()
+            .Contain(x => x.TradeId == "2938107GTNA2").Subject;
+        adrSell.OperationType.Should().Be("Sell");
+        adrSell.Quantity.Should().Be(100m);
+        adrSell.Amount.Should().Be(2_730.00m);
+
+        doc.CashTransfers.Should().Contain(x =>
+            x.Amount == 7_816.75m &&
+            x.Details != null &&
+            x.Details.Contains("3330410GTNA4"));
+        doc.CashTransfers.Should().Contain(x => x.Amount == 5_996.56m);
+    }
+
+    [Fact]
+    public void Parse_WhenOtherClientPdf_ReadsThousandSeparatedQuantityAndAmount()
+    {
+        var path = FindTzPdf("ТехЗадание", "Пример другого отчета другого клиента.pdf");
+        if (path is null)
+            return;
+
+        using var stream = File.OpenRead(path);
+        var doc = _parser.Parse(stream, Path.GetFileName(path));
+
+        var sell = doc.SecurityTransfers.Should()
+            .Contain(x => x.TradeId == "1954229GTNA2").Subject;
+        sell.Quantity.Should().Be(3_000m);
+        sell.Price.Should().Be(39.70m);
+        sell.Amount.Should().Be(119_100.00m);
+
+        doc.CashTransfers.Should().Contain(x =>
+            x.Amount == 119_100.00m &&
+            x.Details != null &&
+            x.Details.Contains("1954229GTNA2"));
     }
 
     [Fact]

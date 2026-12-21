@@ -5,6 +5,7 @@ public sealed class OpenPositionLotRecord
     public Guid Id { get; set; }
     public int OriginTaxYear { get; set; }
     public string InstrumentKey { get; set; } = "";
+    public string? TradeId { get; set; }
     public string? Ticker { get; set; }
     public string AssetKind { get; set; } = "share";
     public decimal QuantityRemaining { get; set; }
@@ -28,6 +29,7 @@ public sealed class OpenPositionLotRecord
 public sealed class OpenPositionLotWrite
 {
     public string InstrumentKey { get; set; } = "";
+    public string? TradeId { get; set; }
     public string? Ticker { get; set; }
     public string AssetKind { get; set; } = "share";
     public decimal QuantityRemaining { get; set; }
