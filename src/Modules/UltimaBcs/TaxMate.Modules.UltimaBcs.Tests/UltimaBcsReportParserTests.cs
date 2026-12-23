@@ -107,6 +107,148 @@ public class UltimaBcsReportParserTests
         doc.CashTransfers.Should().Contain(x => x.Amount == 5_996.56m);
     }
 
+    [Theory]
+    [InlineData("492.09", 492.09)]
+    [InlineData("492,09", 492.09)]
+    [InlineData("7 816.75", 7816.75)]
+    [InlineData("1 349 752,22", 1349752.22)]
+    [InlineData("122 176,13", 122176.13)]
+    [InlineData("500 000.00", 500000.00)]
+    [InlineData("399.44", 399.44)]
+    [InlineData("399,44", 399.44)]
+    [InlineData("0.7", 0.7)]
+    [InlineData("0,7", 0.7)]
+    [InlineData("58 050", 58050)]
+    [InlineData("181000", 181000)]
+    public void ParseDecimal_ReadsDotAndCommaDecimals(string raw, decimal expected)
+    {
+        UltimaBcsReportParser.ParseDecimal(raw).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Parse_WhenCashUsesCommaDecimal_ReadsAmounts()
+    {
+        using var stream = new MemoryStream(BuildPdf(
+            "Account statement report for the period from 01.01.2024 till 31.12.2024",
+            "Client: Test Client",
+            "Agreement: 779686IB dated 31.07.2022",
+            "2. TRANSACTIONS",
+            "2.1. Funds transfers",
+            "02.01.2024 CLIENT MONEY ACCOUNT CASH (USD) Credit 492,09 USD Fixing OTC Equity Derivative No F779686IB2023270900033",
+            "02.01.2024 CLIENT MONEY ACCOUNT CASH (USD) Credit 58 050,00 USD Execution OTC Equity Derivative No F779686IB2023270900033",
+            "18.01.2024 CLIENT MONEY ACCOUNT CASH (USD) Debit 74,76 USD Fee Monthly maintenance of securities portfolio for January 2024",
+            "2.2. Unsettled fee",
+            "3. TRADES / REPO TRADES / FUNDS PLACEMENT"));
+
+        var doc = _parser.Parse(stream, "comma.pdf");
+
+        doc.CashTransfers.Should().HaveCount(3);
+        doc.CashTransfers.Should().Contain(x => x.Amount == 492.09m && x.Details!.StartsWith("Fixing"));
+        doc.CashTransfers.Should().Contain(x => x.Amount == 58050.00m && x.Details!.StartsWith("Execution"));
+        doc.CashTransfers.Should().Contain(x => x.Amount == 74.76m);
+    }
+
+    [Fact]
+    public void Parse_WhenCashUsesDotDecimal_ReadsAmounts()
+    {
+        using var stream = new MemoryStream(BuildPdf(
+            "Account statement report for the period from 01.01.2023 till 31.12.2023",
+            "Client: Test Client",
+            "Agreement: 655736IB dated 28.07.2022",
+            "2. TRANSACTIONS",
+            "2.1. Funds transfers",
+            "16.01.2023 CLIENT MONEY ACCOUNT CASH (USD) Credit 934.50 USD Fixing OTC Equity Derivative No F655736IB2022091200005",
+            "16.01.2023 CLIENT MONEY ACCOUNT CASH (USD) Credit 500 000.00 USD Execution OTC Equity Derivative No F655736IB2022091200005",
+            "3. TRADES / FUNDS PLACEMENT"));
+
+        var doc = _parser.Parse(stream, "dot.pdf");
+
+        doc.CashTransfers.Should().HaveCount(2);
+        doc.CashTransfers.Should().Contain(x => x.Amount == 934.50m);
+        doc.CashTransfers.Should().Contain(x => x.Amount == 500_000.00m);
+    }
+
+    [Fact]
+    public void Parse_WhenCashLocationWraps_JoinsTransferLine()
+    {
+        using var stream = new MemoryStream(BuildPdf(
+            "Account statement report for the period from 01.01.2024 till 31.12.2024",
+            "2. TRANSACTIONS",
+            "2.1. Funds transfers",
+            "02.01.2024 BCS BANK CLIENT MONEY ACCOUNT CASH",
+            "(USD) Debit 122 176,13 USD Funds transfer",
+            "02.01.2024 CLIENT MONEY ACCOUNT CASH (USD) Credit 122 176,13 USD Funds transfer",
+            "2.2. Unsettled fee",
+            "3. TRADES / REPO TRADES / FUNDS PLACEMENT"));
+
+        var doc = _parser.Parse(stream, "wrap.pdf");
+
+        doc.CashTransfers.Should().HaveCount(2);
+        var debit = doc.CashTransfers.Should().ContainSingle(x => x.Type == "Debit").Subject;
+        debit.Amount.Should().Be(122_176.13m);
+        debit.Location.Should().Contain("BCS BANK");
+        debit.Details.Should().Be("Funds transfer");
+    }
+
+    [Fact]
+    public void Parse_WhenDubaiStampedPdf_ReadsCommaCashTradesAndOutstanding()
+    {
+        var path = FindTzPdf("ТехЗадание", "Брок_Отчёт_Дубай_2024_с_штампулькой.pdf");
+        if (path is null)
+            return;
+
+        using var stream = File.OpenRead(path);
+        var doc = _parser.Parse(stream, Path.GetFileName(path));
+
+        doc.Client.Should().Be("Chaplinskii Bogdan Vladislavovich");
+        doc.CashTransfers.Should().NotBeEmpty();
+        doc.CashTransfers.Should().Contain(x =>
+            x.Amount == 492.09m &&
+            x.Details != null &&
+            x.Details.StartsWith("Fixing") &&
+            x.Details.Contains("F779686IB2023270900033"));
+        doc.CashTransfers.Should().Contain(x =>
+            x.Amount == 58_050.00m &&
+            x.Details != null &&
+            x.Details.StartsWith("Execution"));
+        doc.CashTransfers.Should().Contain(x =>
+            x.Amount == 122_176.13m &&
+            x.Type == "Debit" &&
+            x.Details == "Funds transfer");
+
+        var closed = doc.Trades.Should()
+            .Contain(t => t.TradeId == "F779686IB2023270900033" && t.Kind == "Execution").Subject;
+        closed.Underlyings.Should().Contain(u => u.Ticker == "MA" && u.InitialPrice == 399.44m);
+        closed.Commission.Should().BeNull();
+
+        var opened = doc.Trades.Should()
+            .Contain(t => t.TradeId == "F779686IB2024181000063" && t.Kind == "New").Subject;
+        opened.Commission.Should().Be(15.00m);
+        opened.Notional.Should().Be(13_000m);
+
+        doc.OutstandingOtcPositions.Select(x => x.TradeId).Should().OnlyHaveUniqueItems();
+        doc.OutstandingOtcPositions.Should().NotContain(p => p.TradeId == "F779686IB2023020300022");
+        doc.OutstandingOtcPositions.Select(x => x.TradeId).Should().Contain(new[]
+        {
+            "F779686IB2022110800001",
+            "F779686IB2024181000063",
+            "F779686IB2024141100035",
+            "F779686IB2024281200006"
+        });
+
+        var prior = doc.OutstandingOtcPositions.Should()
+            .ContainSingle(p => p.TradeId == "F779686IB2022110800001").Subject;
+        prior.Notional.Should().Be(150_000m);
+        prior.ValueCoefficient.Should().Be(0.7m);
+        prior.MarketValuation.Should().Be(39_804.20m);
+
+        var current = doc.OutstandingOtcPositions.Should()
+            .Contain(p => p.TradeId == "F779686IB2024181000063").Subject;
+        current.Notional.Should().Be(13_000m);
+        current.Commission.Should().Be(15.00m);
+        current.MarketValuation.Should().Be(13_085.38m);
+    }
+
     [Fact]
     public void Parse_WhenOtherClientPdf_ReadsThousandSeparatedQuantityAndAmount()
     {

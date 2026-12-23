@@ -9,24 +9,25 @@ namespace TaxMate.Modules.UltimaBcs.Infrastructure.Parsing;
 
 public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
 {
+    // Пробел тысяч + точка или запятая дробной части: 2 000 / 7 816.75 / 492,09 / 1 349 752,22
+    internal const string ReportNumberPattern = @"\d{1,3}(?: \d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?";
+    internal const string ReportDecimalPattern = @"\d+(?:[.,]\d+)?";
+
     // Иногда между датами есть время сделки: 03.11.2023 15:14:46 03.11.2023
     private static readonly Regex TradeStartRegex =
         new(@"^(?<id>F[A-Z0-9]+)\s+(?<tradeDate>\d{2}\.\d{2}\.\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\s+(?<paymentDate>\d{2}\.\d{2}\.\d{4})$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex AssetLineRegex =
-        new(@"^(?<ticker>[A-Z_]{1,20})\s+(?<isin>[A-Z0-9]{10,12})\s+(?<currency>[A-Z]{3})\s+(?<price>\d+(?:\.\d+)?)$",
+        new(@"^(?<ticker>[A-Z_]{1,20})\s+(?<isin>[A-Z0-9]{10,12})\s+(?<currency>[A-Z]{3})\s+(?<price>" + ReportDecimalPattern + @")$",
             RegexOptions.Compiled);
-
-    // Числа с пробелом тысяч: 2 000 / 7 816.75 / 119 100.00
-    private const string ReportNumberPattern = @"\d{1,3}(?: \d{3})*(?:\.\d+)?|\d+(?:\.\d+)?";
 
     private static readonly Regex TransferRegex =
         new(@"^(?<date>\d{2}\.\d{2}\.\d{4})\s+(?<location>.+?)\s+(?<type>Credit|Debit)\s+(?<amount>" + ReportNumberPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<details>.+)$",
             RegexOptions.Compiled);
 
     private static readonly Regex Section3ValueLineRegex =
-        new(@"^(?<notional>" + ReportNumberPattern + @")\s+(?<valueCoefficient>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})\s+(?<venue>[A-Z]+)$",
+        new(@"^(?<notional>" + ReportNumberPattern + @")\s+(?<valueCoefficient>" + ReportDecimalPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<venue>[A-Z]+)$",
             RegexOptions.Compiled);
 
     // Префикс 2.2; числовые колонки разбираются отдельно, чтобы пробел тысяч
@@ -37,8 +38,9 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
 
     private static readonly Regex IntegerTokenRegex = new(@"^\d+$", RegexOptions.Compiled);
     private static readonly Regex ThousandGroupRegex = new(@"^\d{3}$", RegexOptions.Compiled);
-    private static readonly Regex ThousandDecimalGroupRegex = new(@"^\d{3}\.\d+$", RegexOptions.Compiled);
-    private static readonly Regex NumberTokenRegex = new(@"^\d+(?:\.\d+)?$", RegexOptions.Compiled);
+    private static readonly Regex ThousandDecimalGroupRegex = new(@"^\d{3}[.,]\d+$", RegexOptions.Compiled);
+    private static readonly Regex NumberTokenRegex = new(@"^\d+(?:[.,]\d+)?$", RegexOptions.Compiled);
+    private static readonly Regex CashDatePrefixRegex = new(@"^\d{2}\.\d{2}\.\d{4}\b", RegexOptions.Compiled);
 
     public bool CanParse(Stream pdfStream)
     {
@@ -77,9 +79,13 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             transactionsSection = Between(text, "2. TRANSACTIONS", "3. TRADES");
 
         // Нельзя искать просто "2.2" — совпадает с датой вида 12.02.2024
-        var cashSection = Between(transactionsSection, "2.1. Funds transfers", "2.2. Securities transfers");
+        var cashSection = BetweenFirst(
+            transactionsSection,
+            "2.1. Funds transfers",
+            "2.2. Securities transfers",
+            "2.2. Unsettled fee");
         if (string.IsNullOrWhiteSpace(cashSection))
-            cashSection = Between(transactionsSection, "Funds transfers", "Securities transfers");
+            cashSection = BetweenFirst(transactionsSection, "Funds transfers", "Securities transfers", "Unsettled fee");
         if (string.IsNullOrWhiteSpace(cashSection))
             cashSection = transactionsSection;
 
@@ -96,11 +102,13 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             tradesSection = Between(text, "3.1. OTC Equity Derivatives", "4. OUTSTANDING POSITION");
         report.Trades = ParseTradesSection(tradesSection);
 
-        var outstandingSection = Between(text, "4.1. OTC Equity Derivatives", "4.2. Securities");
-        if (string.IsNullOrWhiteSpace(outstandingSection))
-            outstandingSection = Between(text, "4.1. OTC Equity Derivatives", "5. OTC EQUITY DERIVATIVES");
-        if (string.IsNullOrWhiteSpace(outstandingSection))
-            outstandingSection = Between(text, "4.1. OTC Equity Derivatives", "5.");
+        var outstandingSection = BetweenFirst(
+            text,
+            "4.1. OTC Equity Derivatives",
+            "4.2. OTC Credit Derivatives",
+            "4.2. Securities",
+            "4.3. Securities",
+            "5. OTC EQUITY DERIVATIVES");
         report.OutstandingOtcPositions = ParseOutstandingOtcSection(outstandingSection);
 
         EnrichDerivativesFromCash(report.Trades, report.OutstandingOtcPositions, report.CashTransfers);
@@ -164,6 +172,31 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         return text[startIndex..endIndex].Trim();
     }
 
+    /// <summary>
+    /// Как <see cref="Between"/>, но останавливается на ближайшем из маркеров конца.
+    /// Если ни один маркер не найден — возвращает текст до конца документа.
+    /// </summary>
+    private static string BetweenFirst(string text, string start, params string[] ends)
+    {
+        var startIndex = string.IsNullOrEmpty(start)
+            ? 0
+            : text.IndexOf(start, StringComparison.OrdinalIgnoreCase);
+
+        if (startIndex < 0) return string.Empty;
+        if (!string.IsNullOrEmpty(start)) startIndex += start.Length;
+
+        var endIndex = text.Length;
+        foreach (var end in ends)
+        {
+            if (string.IsNullOrEmpty(end)) continue;
+            var candidate = text.IndexOf(end, startIndex, StringComparison.OrdinalIgnoreCase);
+            if (candidate >= 0 && candidate < endIndex)
+                endIndex = candidate;
+        }
+
+        return text[startIndex..endIndex].Trim();
+    }
+
     private static void ParseHeader(string text, UltimaBcsReportDocument report)
     {
         var period = Regex.Match(text,
@@ -185,28 +218,43 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
     private static List<CashTransfer> ParseCashTransfers(string sectionText)
     {
         var list = new List<CashTransfer>();
-        foreach (var line in sectionText.Split('\n').Select(NormalizeLine))
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
+        string? pending = null;
 
-            var m = TransferRegex.Match(line);
-            if (m.Success)
+        foreach (var rawLine in sectionText.Split('\n').Select(NormalizeLine))
+        {
+            if (string.IsNullOrWhiteSpace(rawLine)) continue;
+
+            var line = rawLine;
+            if (pending is not null)
             {
-                list.Add(new CashTransfer
+                var joined = $"{pending} {rawLine}";
+                pending = null;
+                if (TryAddCashTransfer(list, joined))
+                    continue;
+
+                // Склейка не собрала операцию: если новая строка сама начинается с даты,
+                // разбираем её отдельно; иначе копим перенос дальше.
+                if (!CashDatePrefixRegex.IsMatch(rawLine))
                 {
-                    Date = m.Groups["date"].Value,
-                    Location = m.Groups["location"].Value,
-                    Type = m.Groups["type"].Value,
-                    Amount = ParseDecimal(m.Groups["amount"].Value),
-                    Currency = m.Groups["currency"].Value,
-                    Details = m.Groups["details"].Value
-                });
+                    pending = joined;
+                    continue;
+                }
+
+                line = rawLine;
+            }
+
+            if (TryAddCashTransfer(list, line))
+                continue;
+
+            // Location разорван: "… ACCOUNT CASH" / "(USD) Debit 122 176,13 …"
+            if (CashDatePrefixRegex.IsMatch(line))
+            {
+                pending = line;
                 continue;
             }
 
             // Продолжение Details со следующей строки (например "tax rate 10 %")
             if (list.Count > 0 &&
-                !Regex.IsMatch(line, @"^\d{2}\.\d{2}\.\d{4}\b") &&
                 !line.StartsWith("2.", StringComparison.OrdinalIgnoreCase) &&
                 !line.StartsWith("Transaction", StringComparison.OrdinalIgnoreCase) &&
                 !line.StartsWith("date ", StringComparison.OrdinalIgnoreCase))
@@ -217,7 +265,25 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
                     : $"{last.Details} {line}";
             }
         }
+
         return list;
+    }
+
+    private static bool TryAddCashTransfer(List<CashTransfer> list, string line)
+    {
+        var m = TransferRegex.Match(line);
+        if (!m.Success) return false;
+
+        list.Add(new CashTransfer
+        {
+            Date = m.Groups["date"].Value,
+            Location = m.Groups["location"].Value,
+            Type = m.Groups["type"].Value,
+            Amount = ParseDecimal(m.Groups["amount"].Value),
+            Currency = m.Groups["currency"].Value,
+            Details = m.Groups["details"].Value
+        });
+        return true;
     }
 
     private static readonly Regex BrokerageFeeTradeIdRegex =
@@ -239,11 +305,22 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex OutstandingNotionalRegex =
-        new(@"OTC\s+(?<notional>" + ReportNumberPattern + @")\s+(?<coeff>\d+(?:\.\d+)?)\s+(?<currency>[A-Z]{3})",
+        new(@"OTC\s+(?<notional>" + ReportNumberPattern + @")\s+(?<coeff>" + ReportDecimalPattern + @")\s+(?<currency>[A-Z]{3})",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // Фактический порядок колонок в PDF: notional coeff CCY OTC.
+    // Lookbehind не даёт хвосту даты (`2025 303 000`) приклеиться к номиналу.
+    private static readonly Regex OutstandingNotionalBeforeVenueRegex =
+        new(@"(?<![\d.,])(?<notional>" + ReportNumberPattern + @")\s+(?<coeff>" + ReportDecimalPattern + @")\s+(?<currency>[A-Z]{3})\s+OTC\b",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex OutstandingValuationRegex =
         new(@"Transaction\s+details\s+section\s+(?<value>" + ReportNumberPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<date>\d{2}\.\d{2}\.\d{4})",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // Старые Phoenix: 39 804,20 USD 31.12.2024 150 000 0,7 USD OTC
+    private static readonly Regex OutstandingValuationBeforeNotionalRegex =
+        new(@"(?<![\d.,])(?<value>" + ReportNumberPattern + @")\s+(?<currency>[A-Z]{3})\s+(?<date>\d{2}\.\d{2}\.\d{4})\s+" + ReportNumberPattern + @"\s+" + ReportDecimalPattern + @"\s+[A-Z]{3}\s+OTC\b",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static List<SecurityTransfer> ParseSecurityTransfers(string sectionText)
@@ -329,7 +406,7 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
 
         var assembled = token;
         index++;
-        var hasDecimal = assembled.Contains('.');
+        var hasDecimal = assembled.Contains('.') || assembled.Contains(',');
         while (index < tokens.Length && !hasDecimal)
         {
             if (ThousandGroupRegex.IsMatch(tokens[index]))
@@ -423,6 +500,7 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         if (starts.Count == 0) return [];
 
         var list = new List<OutstandingOtcPosition>();
+        var indexByTradeId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < starts.Count; i++)
         {
             var m = starts[i];
@@ -442,26 +520,60 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
             else if (Regex.IsMatch(chunk, @"\bSell\b", RegexOptions.IgnoreCase))
                 pos.BuySell = "Sell";
 
-            var notional = OutstandingNotionalRegex.Match(chunk);
-            if (notional.Success)
+            ApplyOutstandingNotional(pos, chunk);
+            ApplyOutstandingValuation(pos, chunk);
+
+            if (!string.IsNullOrWhiteSpace(pos.TradeId) &&
+                indexByTradeId.TryGetValue(pos.TradeId, out var existingIndex))
             {
-                pos.Notional = ParseDecimal(notional.Groups["notional"].Value);
-                pos.ValueCoefficient = ParseDecimal(notional.Groups["coeff"].Value);
-                pos.Currency = notional.Groups["currency"].Value;
+                MergeOutstanding(list[existingIndex], pos);
+                continue;
             }
 
-            var valuation = OutstandingValuationRegex.Match(chunk);
-            if (valuation.Success)
-            {
-                pos.MarketValuation = ParseDecimal(valuation.Groups["value"].Value);
-                pos.ValuationDate = valuation.Groups["date"].Value;
-                pos.Currency ??= valuation.Groups["currency"].Value;
-            }
-
+            if (!string.IsNullOrWhiteSpace(pos.TradeId))
+                indexByTradeId[pos.TradeId] = list.Count;
             list.Add(pos);
         }
 
         return list;
+    }
+
+    private static void ApplyOutstandingNotional(OutstandingOtcPosition pos, string chunk)
+    {
+        var notional = OutstandingNotionalRegex.Match(chunk);
+        if (!notional.Success)
+            notional = OutstandingNotionalBeforeVenueRegex.Match(chunk);
+        if (!notional.Success) return;
+
+        pos.Notional = ParseDecimal(notional.Groups["notional"].Value);
+        pos.ValueCoefficient = ParseDecimal(notional.Groups["coeff"].Value);
+        pos.Currency = notional.Groups["currency"].Value;
+    }
+
+    private static void ApplyOutstandingValuation(OutstandingOtcPosition pos, string chunk)
+    {
+        var valuation = OutstandingValuationRegex.Match(chunk);
+        if (!valuation.Success)
+            valuation = OutstandingValuationBeforeNotionalRegex.Match(chunk);
+        if (!valuation.Success) return;
+
+        pos.MarketValuation = ParseDecimal(valuation.Groups["value"].Value);
+        pos.ValuationDate = valuation.Groups["date"].Value;
+        pos.Currency ??= valuation.Groups["currency"].Value;
+    }
+
+    private static void MergeOutstanding(OutstandingOtcPosition target, OutstandingOtcPosition extra)
+    {
+        target.BuySell ??= extra.BuySell;
+        target.Notional ??= extra.Notional;
+        target.ValueCoefficient ??= extra.ValueCoefficient;
+        target.Commission ??= extra.Commission;
+        target.Currency ??= extra.Currency;
+        target.Venue ??= extra.Venue;
+        target.MarketValuation ??= extra.MarketValuation;
+        target.ValuationDate ??= extra.ValuationDate;
+        if (string.IsNullOrWhiteSpace(target.TradeDate)) target.TradeDate = extra.TradeDate;
+        if (string.IsNullOrWhiteSpace(target.PaymentDate)) target.PaymentDate = extra.PaymentDate;
     }
 
     /// <summary>
@@ -663,10 +775,28 @@ public sealed class UltimaBcsReportParser : IUltimaBcsReportParser
         return blocks;
     }
 
-    private static decimal ParseDecimal(string value)
+    /// <summary>
+    /// Читает сумму отчёта: пробел тысяч, десятичная точка или запятая.
+    /// Запятую нельзя отдавать в InvariantCulture как есть — она там разделитель тысяч.
+    /// </summary>
+    internal static decimal ParseDecimal(string value)
     {
         value = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
-        return decimal.Parse(value, NumberStyles.Any, CultureInfo.InvariantCulture);
+        var lastComma = value.LastIndexOf(',');
+        var lastDot = value.LastIndexOf('.');
+
+        if (lastComma >= 0 && lastComma > lastDot)
+        {
+            var integer = value[..lastComma].Replace(".", "").Replace(",", "");
+            var fraction = value[(lastComma + 1)..];
+            value = integer + "." + fraction;
+        }
+        else if (lastComma >= 0)
+        {
+            value = value.Replace(",", "");
+        }
+
+        return decimal.Parse(value, NumberStyles.Number, CultureInfo.InvariantCulture);
     }
 
     private static string? NullIfEmpty(string value)

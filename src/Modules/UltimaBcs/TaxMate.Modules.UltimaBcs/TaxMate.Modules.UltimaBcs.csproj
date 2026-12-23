@@ -25,4 +25,7 @@
     <ProjectReference Include="..\..\..\BuildingBlocks\TaxMate.Shared\TaxMate.Shared.csproj" />
     <ProjectReference Include="..\..\..\BuildingBlocks\TaxMate.TaxKit\TaxMate.TaxKit.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TaxMate.Modules.UltimaBcs.Tests" />
+  </ItemGroup>
 </Project>
