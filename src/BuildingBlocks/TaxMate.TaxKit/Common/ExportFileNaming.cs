@@ -27,7 +27,10 @@ public static class ExportFileNaming
     public static string ExcelFileName(string? agreement, string? sourceFileName, int taxYear)
         => $"{BuildStem(agreement, sourceFileName, $"Пояснение_{taxYear}")}_пояснение.xlsx";
 
+    public static string DeclarationFileExtension(int taxYear)
+        => taxYear == 2023 ? ".dc3" : $".de{taxYear % 10}";
+
     public static string DeclarationFileName(string? agreement, string? sourceFileName, int taxYear)
-        => $"{BuildStem(agreement, sourceFileName, $"Декларация_{taxYear}")}.de{taxYear % 10}";
+        => $"{BuildStem(agreement, sourceFileName, $"Декларация_{taxYear}")}{DeclarationFileExtension(taxYear)}";
 }
 

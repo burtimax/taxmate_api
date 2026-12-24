@@ -144,6 +144,50 @@ public class DeclarationDeExporterTests
     }
 
     [Fact]
+    public void Export_WhenMaintenanceAllocatedTo1533_AddsDerivativeCommissionsRow()
+    {
+        var result = new TaxCalculationResult
+        {
+            TaxYear = 2024,
+            PeriodTo = "31.12.2024",
+            Operations =
+            [
+                new TaxOperation
+                {
+                    Id = "fixing-1",
+                    Kind = IncomeKind.Fixing,
+                    IncomeCode = "1533",
+                    IncomeDate = new DateOnly(2024, 2, 10),
+                    Currency = "USD",
+                    Description = "Fixing",
+                    IncomeAmountFx = 100m,
+                    IncomeAmountRub = 10_000m,
+                    IncomeFxRate = 100m
+                },
+                new TaxOperation
+                {
+                    Id = "maint-1-1533",
+                    Kind = IncomeKind.BrokerFee,
+                    IncomeCode = "1533",
+                    IncomeDate = new DateOnly(2024, 1, 18),
+                    Currency = "USD",
+                    Description = "Fee Monthly maintenance",
+                    CommissionAmountRub = 6_605.35m,
+                    IncomeFxRate = 88.354m
+                }
+            ]
+        };
+
+        var doc = DeserializeDe4(_exporter.Export(result));
+        var feeRow = doc.CurrencyIncomeList.Should()
+            .ContainSingle(x => x.SourseName == "Комиссии").Subject;
+
+        feeRow.IncomeCod.Should().Be("1533");
+        feeRow.SubtractCod.Should().Be("220");
+        feeRow.SubtractSum.Should().Be(6_605.35m);
+    }
+
+    [Fact]
     public void Export_WhenNoSecurityCommissions_DoesNotAddCommissionsRow()
     {
         var result = new TaxCalculationResult

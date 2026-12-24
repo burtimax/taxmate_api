@@ -60,6 +60,7 @@ public sealed class UltimaBcsTaxCalculator
 
         ApplyFxAndExpenses(ops, fx, issues);
         AttachPurchaseFxHints(ops, fx);
+        AllocateUnallocatedBrokerFees(ops, issues);
 
         var taxYear = ResolveTaxYear(document);
         var codeSummaries = BuildCodeSummaries(ops);
@@ -234,7 +235,7 @@ public sealed class UltimaBcsTaxCalculator
             ops.Add(CreateOp(
                 id: $"maint-{i}-{date.Value:yyyyMMdd}",
                 kind: IncomeKind.BrokerFee,
-                code: "1530",
+                code: "",
                 date: date.Value,
                 currency: t.Currency!,
                 description: details,
@@ -1001,9 +1002,128 @@ public sealed class UltimaBcsTaxCalculator
         IncomeKind.Dividend => "1010",
         IncomeKind.DerivativeClose or IncomeKind.Fixing => "1533",
         IncomeKind.SecuritySale => "1530",
-        IncomeKind.Coupon or IncomeKind.BrokerFee => "1530",
+        IncomeKind.Coupon => "1530",
+        IncomeKind.BrokerFee => "",
         _ => "1530"
     };
+
+    /// <summary>
+    /// Общие комиссии обслуживания без привязки к сделке делятся между 1530/1531/1533
+    /// пропорционально рублёвому доходу этих кодов. Дивиденды 1010 не участвуют.
+    /// </summary>
+    private static void AllocateUnallocatedBrokerFees(List<TaxOperation> ops, List<string> issues)
+    {
+        var fees = ops.Where(o => o.Kind == IncomeKind.BrokerFee).ToList();
+        if (fees.Count == 0) return;
+
+        var allocationCodes = new[] { "1530", "1531", "1533" };
+        var incomeOps = ops
+            .Where(o => o.Kind is IncomeKind.SecuritySale or IncomeKind.Coupon
+                or IncomeKind.Fixing or IncomeKind.DerivativeClose)
+            .Where(o => allocationCodes.Contains(o.IncomeCode))
+            .ToList();
+
+        var participating = allocationCodes
+            .Where(code => incomeOps.Any(o => o.IncomeCode == code))
+            .ToList();
+
+        if (participating.Count == 0)
+        {
+            foreach (var fee in fees)
+            {
+                fee.IncomeCode = "";
+                fee.Status = OperationStatus.Warning;
+                fee.StatusMessage = AppendMessage(
+                    fee.StatusMessage,
+                    "Комиссия обслуживания не распределена: нет операций 1530/1531/1533");
+                issues.Add($"{fee.Description}: {fee.StatusMessage}");
+            }
+
+            return;
+        }
+
+        var incomeByCode = participating.ToDictionary(
+            code => code,
+            code => incomeOps.Where(o => o.IncomeCode == code).Sum(o => o.IncomeAmountRub));
+        var totalIncome = incomeByCode.Values.Sum();
+        var weights = participating.ToDictionary(
+            code => code,
+            code => totalIncome > 0 ? incomeByCode[code] / totalIncome : 1m / participating.Count);
+
+        var allocated = new List<TaxOperation>();
+        foreach (var fee in fees)
+        {
+            ops.Remove(fee);
+            var shares = participating.Where(code => weights[code] > 0).ToList();
+            if (shares.Count == 0)
+            {
+                fee.IncomeCode = "";
+                fee.Status = OperationStatus.Warning;
+                fee.StatusMessage = AppendMessage(
+                    fee.StatusMessage,
+                    "Комиссия обслуживания не распределена: нет дохода по кодам 1530/1531/1533");
+                issues.Add($"{fee.Description}: {fee.StatusMessage}");
+                allocated.Add(fee);
+                continue;
+            }
+
+            var originalFx = fee.CommissionFx ?? 0m;
+            var originalRub = fee.CommissionAmountRub;
+            decimal usedFx = 0;
+            decimal usedRub = 0;
+
+            for (var i = 0; i < shares.Count; i++)
+            {
+                var code = shares[i];
+                var last = i == shares.Count - 1;
+                var fxPart = last ? originalFx - usedFx : Round2(originalFx * weights[code]);
+                var rubPart = last ? originalRub - usedRub : Round2(originalRub * weights[code]);
+                usedFx += fxPart;
+                usedRub += rubPart;
+
+                allocated.Add(CloneBrokerFeeShare(fee, code, shares.Count == 1, fxPart, rubPart, weights[code]));
+            }
+        }
+
+        ops.AddRange(allocated);
+    }
+
+    private static TaxOperation CloneBrokerFeeShare(
+        TaxOperation fee,
+        string code,
+        bool singleShare,
+        decimal commissionFx,
+        decimal commissionRub,
+        decimal share)
+    {
+        var percent = Round2(share * 100m);
+        return new TaxOperation
+        {
+            Id = singleShare ? fee.Id : $"{fee.Id}-{code}",
+            Kind = IncomeKind.BrokerFee,
+            IncomeCode = code,
+            IncomeDate = fee.IncomeDate,
+            TaxWithheldDate = fee.TaxWithheldDate,
+            Currency = fee.Currency,
+            CurrencyNumericCode = fee.CurrencyNumericCode,
+            Description = singleShare
+                ? $"{fee.Description} → код {code}"
+                : $"{fee.Description} → код {code}, доля {percent}%",
+            IncomeAmountFx = 0,
+            CommissionFx = commissionFx,
+            IncomeFxRate = fee.IncomeFxRate,
+            CommissionDate = fee.CommissionDate ?? fee.IncomeDate,
+            CommissionFxRate = fee.CommissionFxRate ?? fee.IncomeFxRate,
+            IncomeAmountRub = 0,
+            ExpenseAmountRub = 0,
+            CommissionAmountRub = commissionRub,
+            FinancialResultRub = Round2(-commissionRub),
+            Status = fee.Status,
+            StatusMessage = fee.StatusMessage,
+            CommissionIsManual = fee.CommissionIsManual,
+            IsManualOperation = fee.IsManualOperation
+        };
+    }
 
     private static List<TaxCodeSummary> BuildCodeSummaries(List<TaxOperation> ops)
     {
@@ -1020,6 +1140,7 @@ public sealed class UltimaBcsTaxCalculator
         var codes = ops
             .Where(o => incomeKinds.Contains(o.Kind) || o.Kind == IncomeKind.DividendTaxWithholding)
             .Select(o => o.IncomeCode)
+            .Where(code => !string.IsNullOrWhiteSpace(code))
             .Distinct()
             .OrderBy(x => x);
 

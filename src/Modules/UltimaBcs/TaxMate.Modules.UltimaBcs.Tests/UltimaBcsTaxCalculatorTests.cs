@@ -976,6 +976,162 @@ public class UltimaBcsTaxCalculatorTests
         result.OpenPositions.Should().BeEmpty("prior-лот не дублируем в open positions текущего отчёта");
     }
 
+    [Fact]
+    public async Task Calculate_WhenOnlyDerivativeIncome_AllocatesMaintenanceFeeTo1533()
+    {
+        var fx = FixedRateService(100m);
+        var document = MaintenanceDocument(
+            cash:
+            [
+                Credit("10.02.2024", 1_000m, "Fixing OTC Equity Derivative № FTEST1533"),
+                Maintenance("18.01.2024", 10m)
+            ]);
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var fee = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.BrokerFee).Subject;
+
+        fee.IncomeCode.Should().Be("1533");
+        fee.CommissionAmountRub.Should().Be(1_000m);
+        result.CodeSummaries.Should().NotContain(s => s.IncomeCode == "1530");
+        result.CodeSummaries.Should().ContainSingle(s => s.IncomeCode == "1533")
+            .Which.CommissionRub.Should().Be(1_000m);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenSecurityAndDerivativeIncome_SplitsMaintenanceFeeByIncome()
+    {
+        var fx = FixedRateService(100m);
+        var document = MaintenanceDocument(
+            cash:
+            [
+                Credit("10.02.2024", 100m, "Fixing OTC Equity Derivative № FTEST1533"),
+                Maintenance("18.01.2024", 40m)
+            ],
+            sells:
+            [
+                Sale("15.03.2024", "US0378331005", 300m, "NASDAQ")
+            ]);
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var fees = result.Operations.Where(o => o.Kind == IncomeKind.BrokerFee).ToList();
+
+        fees.Should().HaveCount(2);
+        fees.Sum(o => o.CommissionAmountRub).Should().Be(4_000m);
+        fees.Should().ContainSingle(o => o.IncomeCode == "1530")
+            .Which.CommissionAmountRub.Should().Be(3_000m);
+        fees.Should().ContainSingle(o => o.IncomeCode == "1533")
+            .Which.CommissionAmountRub.Should().Be(1_000m);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenSecurityOperationsHaveZeroIncome_DoesNotAllocateFeeTo1530()
+    {
+        var fx = FixedRateService(100m);
+        var document = MaintenanceDocument(
+            cash:
+            [
+                Credit("10.02.2024", 200m, "Fixing OTC Equity Derivative № FTEST1533"),
+                Maintenance("18.01.2024", 10m)
+            ],
+            sells:
+            [
+                Sale("15.03.2024", "US0378331005", 0m, "NASDAQ")
+            ]);
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var fee = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.BrokerFee).Subject;
+
+        fee.IncomeCode.Should().Be("1533");
+        fee.CommissionAmountRub.Should().Be(1_000m);
+    }
+
+    [Fact]
+    public async Task Calculate_WhenParticipatingCodesHaveZeroIncome_SplitsMaintenanceFeeEqually()
+    {
+        var fx = FixedRateService(100m);
+        var document = MaintenanceDocument(
+            cash:
+            [
+                Credit("10.02.2024", 0m, "Fixing OTC Equity Derivative № FTEST1533"),
+                Maintenance("18.01.2024", 10m)
+            ],
+            sells:
+            [
+                Sale("15.03.2024", "US0378331005", 0m, "NASDAQ")
+            ]);
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var fees = result.Operations.Where(o => o.Kind == IncomeKind.BrokerFee).ToList();
+
+        fees.Should().HaveCount(2);
+        fees.Sum(o => o.CommissionAmountRub).Should().Be(1_000m);
+        fees.Select(o => o.CommissionAmountRub).Should().OnlyContain(x => x == 500m);
+        fees.Select(o => o.IncomeCode).Should().BeEquivalentTo("1530", "1533");
+    }
+
+    [Fact]
+    public async Task Calculate_WhenDividendIncome_DoesNotAllocateMaintenanceFeeTo1010()
+    {
+        var fx = FixedRateService(100m);
+        var document = MaintenanceDocument(
+            cash:
+            [
+                Credit("10.02.2024", 50m, "Dividend Payment 1 AAPL US0378331005"),
+                Credit("11.02.2024", 150m, "Fixing OTC Equity Derivative № FTEST1533"),
+                Maintenance("18.01.2024", 10m)
+            ]);
+
+        var result = await _calculator.CalculateAsync(document, fx);
+        var fee = result.Operations.Should().ContainSingle(o => o.Kind == IncomeKind.BrokerFee).Subject;
+
+        fee.IncomeCode.Should().Be("1533");
+        result.Operations.Where(o => o.Kind == IncomeKind.BrokerFee)
+            .Should().OnlyContain(o => o.IncomeCode != "1010");
+    }
+
+    private static UltimaBcsReportDocument MaintenanceDocument(
+        List<CashTransfer> cash,
+        List<SecurityTransfer>? sells = null)
+        => new()
+        {
+            PeriodFrom = "01.01.2024",
+            PeriodTo = "31.12.2024",
+            CashTransfers = cash,
+            SecurityTransfers = sells ?? []
+        };
+
+    private static CashTransfer Credit(string date, decimal amount, string details) => new()
+    {
+        Date = date,
+        Type = "Credit",
+        Amount = amount,
+        Currency = "USD",
+        Details = details
+    };
+
+    private static CashTransfer Maintenance(string date, decimal amount) => new()
+    {
+        Date = date,
+        Type = "Debit",
+        Amount = amount,
+        Currency = "USD",
+        Details = "Fee Monthly maintenance of securities portfolio for January 2024"
+    };
+
+    private static SecurityTransfer Sale(string date, string isin, decimal amount, string venue) => new()
+    {
+        TradeDate = date,
+        PaymentDate = date,
+        TradeId = "SELL1",
+        AssetType = "Shares",
+        Isin = isin,
+        OperationType = "Sell",
+        Quantity = 1m,
+        Amount = amount,
+        Currency = "USD",
+        Venue = venue
+    };
+
     private static IFxRateService FixedRateService(decimal rate) => new FixedFx(rate);
 
     private sealed class FixedFx(decimal rate) : IFxRateService
