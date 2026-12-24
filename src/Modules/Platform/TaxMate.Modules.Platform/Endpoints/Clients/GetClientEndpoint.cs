@@ -18,7 +18,6 @@ public sealed class GetClientEndpoint : Endpoint<GetClientRequest, ClientDetailR
     {
         Get("{Id}");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(GetClientRequest req, CancellationToken ct)

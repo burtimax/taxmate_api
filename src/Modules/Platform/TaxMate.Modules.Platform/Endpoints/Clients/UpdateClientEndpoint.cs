@@ -18,7 +18,6 @@ public sealed class UpdateClientEndpoint : Endpoint<UpdateClientRequest, ClientR
     {
         Put("{Id}");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(UpdateClientRequest req, CancellationToken ct)

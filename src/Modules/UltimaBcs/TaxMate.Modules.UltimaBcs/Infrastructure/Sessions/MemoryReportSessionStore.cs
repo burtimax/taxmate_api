@@ -18,5 +18,7 @@ public sealed class MemoryReportSessionStore : IReportSessionStore
     public ReportSession? Get(string sessionId)
         => _cache.TryGetValue(CacheKey(sessionId), out ReportSession? session) ? session : null;
 
+    public void Remove(string sessionId) => _cache.Remove(CacheKey(sessionId));
+
     private static string CacheKey(string sessionId) => $"report-session:{sessionId}";
 }

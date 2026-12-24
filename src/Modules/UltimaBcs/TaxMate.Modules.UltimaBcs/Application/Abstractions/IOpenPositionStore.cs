@@ -67,4 +67,7 @@ public interface IOpenPositionStore
     Task RestoreConsumptionsAsync(
         IReadOnlyDictionary<Guid, decimal> consumedByLotId,
         CancellationToken ct = default);
+
+    /// <summary>Мягко удалить лоты, созданные этим отчётом.</summary>
+    Task SoftDeleteByReportAsync(Guid sourceReportId, CancellationToken ct = default);
 }

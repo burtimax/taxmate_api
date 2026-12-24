@@ -21,7 +21,6 @@ public sealed class ParseUltimaBcsEndpoint : Endpoint<ParseUltimaBcsRequest, Par
     {
         Post("parse");
         Group<UltimaBcsGroupEndpoints>();
-        AllowAnonymous();
         AllowFileUploads();
     }
 

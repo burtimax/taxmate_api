@@ -15,7 +15,6 @@ public sealed class ExportUltimaBcsEndpoint : Endpoint<ExportRequest>
     {
         Post("export");
         Group<UltimaBcsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(ExportRequest req, CancellationToken ct)

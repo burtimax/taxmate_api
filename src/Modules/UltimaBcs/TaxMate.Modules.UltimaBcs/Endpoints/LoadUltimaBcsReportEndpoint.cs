@@ -19,7 +19,6 @@ public sealed class LoadUltimaBcsReportEndpoint : Endpoint<LoadUltimaBcsReportRe
     {
         Get("{ReportId}");
         Group<UltimaBcsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(LoadUltimaBcsReportRequest req, CancellationToken ct)

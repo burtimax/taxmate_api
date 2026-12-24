@@ -110,6 +110,17 @@ public sealed class OpenPositionStore : IOpenPositionStore
         await _db.SaveChangesAsync(ct);
     }
 
+    public async Task SoftDeleteByReportAsync(Guid sourceReportId, CancellationToken ct = default)
+    {
+        var lots = await _db.OpenPositionLots
+            .Where(x => x.SourceReportId == sourceReportId)
+            .ToListAsync(ct);
+        if (lots.Count == 0) return;
+
+        _db.OpenPositionLots.RemoveRange(lots);
+        await _db.SaveChangesAsync(ct);
+    }
+
     private static OpenPositionLotRecord Map(OpenPositionLotEntity e) => new()
     {
         Id = e.Id,

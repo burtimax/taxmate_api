@@ -255,6 +255,28 @@ public sealed class UltimaBcsReportService
         });
     }
 
+    public async Task<Result> DeleteAsync(Guid reportId, CancellationToken ct = default)
+    {
+        var snapshot = await _reports.GetAsync(reportId, ct);
+        if (snapshot is null)
+            return Result.Failure("Отчёт не найден");
+
+        var consumptions = snapshot.Calculation?.PriorLotConsumptions
+            .GroupBy(x => x.LotId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.QuantityConsumed));
+        if (consumptions is { Count: > 0 })
+            await _openLots.RestoreConsumptionsAsync(consumptions, ct);
+
+        await _openLots.SoftDeleteByReportAsync(reportId, ct);
+        await _reports.DeleteAsync(reportId, ct);
+        await _catalog.SoftDeleteByModuleReportAsync(ReportTypeIds.UltimaBcs, reportId, ct);
+
+        if (!string.IsNullOrWhiteSpace(snapshot.Summary.SessionId))
+            _sessions.Remove(snapshot.Summary.SessionId);
+
+        return Result.Success();
+    }
+
     public async Task<Result<ReportSession>> RecalculateAsync(
         string sessionId,
         IReadOnlyList<ManualAdjustment> manualExpenses,

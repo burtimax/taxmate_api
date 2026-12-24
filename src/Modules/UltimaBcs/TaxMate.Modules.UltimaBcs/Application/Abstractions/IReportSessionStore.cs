@@ -20,4 +20,5 @@ public interface IReportSessionStore
 {
     void Save(ReportSession session);
     ReportSession? Get(string sessionId);
+    void Remove(string sessionId);
 }

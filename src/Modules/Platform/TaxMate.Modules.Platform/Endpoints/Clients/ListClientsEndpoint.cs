@@ -13,7 +13,6 @@ public sealed class ListClientsEndpoint : EndpointWithoutRequest<IReadOnlyList<C
     {
         Get("");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(CancellationToken ct)

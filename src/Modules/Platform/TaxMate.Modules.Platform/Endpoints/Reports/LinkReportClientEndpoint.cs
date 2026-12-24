@@ -18,7 +18,6 @@ public sealed class LinkReportClientEndpoint : Endpoint<LinkReportClientRouteReq
     {
         Post("{Id}/link-client");
         Group<ReportsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(LinkReportClientRouteRequest req, CancellationToken ct)

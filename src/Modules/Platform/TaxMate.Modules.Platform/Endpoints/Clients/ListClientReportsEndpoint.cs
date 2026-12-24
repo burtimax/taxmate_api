@@ -21,7 +21,6 @@ public sealed class ListClientReportsEndpoint : Endpoint<ListClientReportsReques
     {
         Get("{ClientId}/reports");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(ListClientReportsRequest req, CancellationToken ct)

@@ -14,7 +14,6 @@ public sealed class RecalculateUltimaBcsEndpoint : Endpoint<RecalculateRequest, 
     {
         Post("recalculate");
         Group<UltimaBcsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(RecalculateRequest req, CancellationToken ct)

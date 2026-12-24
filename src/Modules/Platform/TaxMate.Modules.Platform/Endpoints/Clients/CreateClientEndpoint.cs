@@ -13,7 +13,6 @@ public sealed class CreateClientEndpoint : Endpoint<ClientCreateRequest, ClientR
     {
         Post("");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(ClientCreateRequest req, CancellationToken ct)

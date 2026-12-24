@@ -68,6 +68,7 @@ public interface ITaxReportStore
     Task<IReadOnlyList<TaxReportSummary>> ListByClientAsync(Guid clientId, CancellationToken ct = default);
     Task<IReadOnlyList<TaxReportSummary>> ListAsync(CancellationToken ct = default);
     Task<(TaxReportSnapshot? Saved, TaxReportConflict? Conflict)> SaveAsync(TaxReportSaveRequest request, CancellationToken ct = default);
+    Task DeleteAsync(Guid reportId, CancellationToken ct = default);
     Task SetClientAsync(Guid reportId, Guid? clientId, CancellationToken ct = default);
     Task ClearClientAsync(Guid clientId, CancellationToken ct = default);
     Task UpdateSnapshotAsync(

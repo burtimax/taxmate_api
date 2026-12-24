@@ -216,6 +216,9 @@ public class UltimaBcsReportServiceTests
         public Task<IReadOnlyList<TaxReportSummary>> ListAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<TaxReportSummary>>([]);
 
+        public Task DeleteAsync(Guid reportId, CancellationToken ct = default)
+            => Task.CompletedTask;
+
         public Task<(TaxReportSnapshot? Saved, TaxReportConflict? Conflict)> SaveAsync(TaxReportSaveRequest request, CancellationToken ct = default)
         {
             SaveCalls++;
@@ -258,6 +261,9 @@ public class UltimaBcsReportServiceTests
 
         public Task RestoreConsumptionsAsync(IReadOnlyDictionary<Guid, decimal> consumedByLotId, CancellationToken ct = default)
             => Task.CompletedTask;
+
+        public Task SoftDeleteByReportAsync(Guid sourceReportId, CancellationToken ct = default)
+            => Task.CompletedTask;
     }
 
     private sealed class FakeCatalogWriter : IReportCatalogWriter
@@ -284,6 +290,7 @@ public class UltimaBcsReportServiceTests
         public List<ReportSession> Saved { get; } = [];
         public void Save(ReportSession session) => Saved.Add(session);
         public ReportSession? Get(string sessionId) => Saved.FirstOrDefault(s => s.SessionId == sessionId);
+        public void Remove(string sessionId) => Saved.RemoveAll(s => s.SessionId == sessionId);
     }
 
     private sealed class FakeFx : IFxRateService

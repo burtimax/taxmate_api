@@ -1,8 +1,12 @@
-﻿using System.Text.Json;
+﻿using System.Text;
+using System.Text.Json;
 using FastEndpoints;
 using FastEndpoints.Swagger;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 using TaxMate.Core.Abstractions;
 using TaxMate.Modules.Platform;
+using TaxMate.Modules.Platform.Infrastructure.Auth;
 using TaxMate.Modules.UltimaBcs;
 using TaxMate.TaxKit;
 
@@ -30,6 +34,26 @@ builder.Services.AddPlatformModule(builder.Configuration, builder.Environment);
 builder.Services.AddUltimaBcsModule(builder.Configuration);
 // Новые отчёты: builder.Services.AddXxxModule(builder.Configuration);
 // НЕ регистрировать TaxMate.Modules._Template в production Host.
+
+var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+if (string.IsNullOrWhiteSpace(authOptions.JwtKey) || Encoding.UTF8.GetByteCount(authOptions.JwtKey) < 32)
+    throw new InvalidOperationException("Auth:JwtKey должен быть задан и содержать не меньше 32 байт.");
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(authOptions.JwtKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1)
+        };
+    });
+builder.Services.AddAuthorization();
 
 builder.Services.AddCors();
 
@@ -86,10 +110,25 @@ app.UseCors(policy =>
     }
 });
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.UseFastEndpoints(c =>
 {
     c.Serializer.Options.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
     c.Serializer.Options.PropertyNameCaseInsensitive = true;
+    c.Endpoints.Configurator = ep =>
+    {
+        var route = ep.Routes.FirstOrDefault() ?? "";
+        if (route.Contains("auth/login", StringComparison.OrdinalIgnoreCase) ||
+            route.Contains("health", StringComparison.OrdinalIgnoreCase))
+        {
+            ep.AllowAnonymous();
+            return;
+        }
+
+        ep.AuthSchemes(JwtBearerDefaults.AuthenticationScheme);
+    };
 }).UseSwaggerGen();
 
 app.Run();

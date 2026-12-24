@@ -16,7 +16,6 @@ public sealed class ListReportsEndpoint : EndpointWithoutRequest<IReadOnlyList<R
     {
         Get("");
         Group<ReportsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(CancellationToken ct)

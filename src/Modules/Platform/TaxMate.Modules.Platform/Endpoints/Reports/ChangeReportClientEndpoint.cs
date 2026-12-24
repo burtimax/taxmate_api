@@ -21,7 +21,6 @@ public sealed class ChangeReportClientEndpoint : Endpoint<ChangeReportClientRout
     {
         Post("{Id}/change-client");
         Group<ReportsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(ChangeReportClientRouteRequest req, CancellationToken ct)

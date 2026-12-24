@@ -18,7 +18,6 @@ public sealed class DeleteClientEndpoint : Endpoint<DeleteClientRequest>
     {
         Delete("{Id}");
         Group<ClientsGroupEndpoints>();
-        AllowAnonymous();
     }
 
     public override async Task HandleAsync(DeleteClientRequest req, CancellationToken ct)

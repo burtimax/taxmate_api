@@ -43,6 +43,8 @@ public static class PlatformModule
         services.AddScoped<IFxRateStore, FxRateStore>();
         services.AddScoped<IFxRateService, FxRateService>();
 
+        services.Configure<AuthOptions>(config.GetSection(AuthOptions.SectionName));
+
         // Текущий пользователь + аудит
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUserAccessor, CurrentUserAccessor>();

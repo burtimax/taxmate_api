@@ -150,6 +150,15 @@ public sealed class TaxReportStore : ITaxReportStore
         return (MapSnapshot(entity), null);
     }
 
+    public async Task DeleteAsync(Guid reportId, CancellationToken ct = default)
+    {
+        var entity = await _db.TaxReports.FirstOrDefaultAsync(x => x.Id == reportId, ct);
+        if (entity is null) return;
+
+        _db.TaxReports.Remove(entity);
+        await _db.SaveChangesAsync(ct);
+    }
+
     public async Task SetClientAsync(Guid reportId, Guid? clientId, CancellationToken ct = default)
     {
         var entity = await _db.TaxReports.FirstOrDefaultAsync(x => x.Id == reportId, ct);
